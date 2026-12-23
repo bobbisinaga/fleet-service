@@ -1,0 +1,115 @@
+name: Session
+
+# Starts the Software Factory on an issue. All decisions are made by the factory's two
+# commands, `implement` and `publish`. This file only gives each one what it needs.
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+# One Session at a time, publishing included. By default GitHub would cancel a waiting
+# run when another one arrives; `max` lets up to 100 wait.
+concurrency:
+  group: session
+  queue: max
+
+jobs:
+  agent:
+    # GitHub can't filter labels in the trigger. Without this, any label starts a job.
+    if: github.event.label.name == 'ready-for-agent'
+    runs-on: ubuntu-24.04
+    # The Session's own limit is 20 minutes. The rest is for building its container.
+    timeout-minutes: 40
+    environment: agent
+    permissions:
+      contents: read
+      pull-requests: read # Whether the issue already has a factory PR
+    outputs:
+      outcome: ${{ steps.outcome.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Building the container runs this code with network access: only ever `main`.
+          ref: main
+          path: fleet-service
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/software-factory
+          ref: main
+          path: software-factory
+          ssh-key: ${{ secrets.FACTORY_READ_KEY }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+          enable-cache: false # Anyone could read it, and the factory is private
+      # Its own step, so that installing packages never sees the secrets below.
+      - run: uv sync --project software-factory --locked --no-dev
+      - run: >-
+          uv run --project software-factory --no-sync implement
+          --event "$GITHUB_EVENT_PATH" --repo fleet-service --outcome outcome.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LANGFUSE_PROJECT_ID: ${{ secrets.LANGFUSE_PROJECT_ID }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      # Even after a failure: the outcome may have been written, and paid for, before it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: outcome
+        if: always()
+        with:
+          name: outcome
+          path: outcome.json
+          if-no-files-found: ignore
+          overwrite: true # When the job is run again
+
+  publish:
+    needs: agent
+    # Also when the agent job failed or was cancelled, so that the issue says so.
+    if: always() && needs.agent.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: publish
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: fleet-service
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/software-factory
+          ref: main
+          path: software-factory
+          ssh-key: ${{ secrets.FACTORY_READ_KEY }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+          enable-cache: false # Anyone could read it, and the factory is private
+      - run: uv sync --project software-factory --locked --no-dev
+      # By ID, because an earlier attempt may have left an outcome too. If this one left
+      # none, `publish` says so on the issue.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.agent.outputs.outcome
+        with:
+          artifact-ids: ${{ needs.agent.outputs.outcome }}
+          merge-multiple: true
+      # The App's token, not GitHub's own: with that one, a PR's checks wait for a click.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - run: >-
+          uv run --project software-factory --no-sync publish
+          --event "$GITHUB_EVENT_PATH" --repo fleet-service --outcome outcome.json
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
