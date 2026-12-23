@@ -9,7 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fleet_service.device_state import (
     DeviceState,
@@ -46,6 +46,12 @@ class DeviceList(BaseModel):
 
     devices: list[ListedDevice]
     next_after: str | None = None
+
+
+class DeviceName(BaseModel):
+    """What a request to name a device carries, and the limits a name obeys."""
+
+    name: Annotated[str, Field(min_length=1, max_length=64)]
 
 
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
@@ -213,7 +219,7 @@ def create_app(
             next_after=page[-1] if more_devices_follow else None,
         )
 
-    @app.get("/devices/{device_id}")
+    @app.get("/devices/{device_id}", response_model_exclude_none=True)
     def read_device_state(
         device_id: DeviceId,
         customer_id: Annotated[str, Depends(authenticated_customer)],
@@ -223,5 +229,25 @@ def create_app(
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
         return device_state(device_id, device)
+
+    @app.put("/devices/{device_id}/name", status_code=204)
+    def name_device(
+        device_id: DeviceId,
+        name: DeviceName,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> None:
+        """Give the device the name in the body, replacing any it had."""
+        device = stored_device(device_id)
+        # One refusal for both cases, so nobody can discover another's devices.
+        if device.get("customer_id", {}).get("S") != customer_id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        # "name" is a DynamoDB reserved word, so it goes into the expression by name.
+        dynamodb.update_item(
+            TableName=DEVICES_TABLE,
+            Key={"device_id": {"S": device_id}},
+            UpdateExpression="SET #name = :name",
+            ExpressionAttributeNames={"#name": "name"},
+            ExpressionAttributeValues={":name": {"S": name.name}},
+        )
 
     return app
