@@ -20,7 +20,9 @@ def pr_readiness(results: dict[str, str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-ALL_PASSED = dict.fromkeys(["lint", "types", "test", "emails"], "success")
+ALL_PASSED = dict.fromkeys(
+    ["lint", "types", "test", "emails", "changed-tests"], "success"
+)
 
 
 def test_green_when_every_expected_check_passed() -> None:

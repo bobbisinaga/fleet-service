@@ -31,7 +31,7 @@ A device gives every new message a new ID and a higher sequence number, and rese
 You need [uv](https://docs.astral.sh/uv/) and [Node.js](https://nodejs.org/), which the type checker, Pyright, runs on. Tests run against [moto](https://docs.getmoto.org/), an in-process imitation of AWS, so no AWS account or credentials are needed.
 
 ```sh
-make check                                  # lint, types, and tests with coverage
+make check                                  # every check
 uv run pytest -k never_reported             # tests whose name matches
 ```
 
@@ -40,6 +40,16 @@ uv run pytest -k never_reported             # tests whose name matches
 ## PR Readiness
 
 Every PR runs the same checks as `make check`, then **PR Readiness** gives the single verdict. It is green only when every expected check ran and passed: a check that failed, was skipped, was cancelled or is missing makes it red.
+
+### Changing an existing test
+
+A PR that changes, deletes, renames or skips an existing test is red until the owner of this repo applies the label `test-change-approved`. The same goes for the helpers, fixtures and data in `tests/`. New tests need nothing. Only the owner's own label counts, and applying or removing it updates the verdict without a new commit.
+
+**The label isn't tied to a commit.** Once applied, it also approves every later change to the tests in that PR. That is acceptable only while the owner reads and merges every PR. It must change before Stage 4 of the factory that writes PRs here, when agents start adding commits to a PR that is already open.
+
+The check compares code without running it, so it can miss an indirect way to switch a test off, such as a setting in `pyproject.toml`, a new `pytest.ini` or a new module that replaces an installed one.
+
+### Changing the gates
 
 A new check needs a target in the `Makefile`'s `check` list, a job in `.github/workflows/pr.yml`, a place in that workflow's `needs` list, and its name in `gates/pr_readiness.py`.
 
