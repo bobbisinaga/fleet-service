@@ -22,13 +22,23 @@ from fleet_service.setup import CUSTOMERS_TABLE, DEVICES_TABLE
 
 if TYPE_CHECKING:
     from types_boto3_dynamodb import DynamoDBClient
-    from types_boto3_dynamodb.type_defs import AttributeValueTypeDef
+    from types_boto3_dynamodb.type_defs import AttributeValueTypeDef, ScanInputTypeDef
     from types_boto3_sqs import SQSClient
 
 
 class RegisteredDevice(BaseModel):
     device_id: str
     credential: str
+
+
+class ListedDevice(BaseModel):
+    """A device as a list shows it: its ID, and nothing about its credential."""
+
+    device_id: str
+
+
+class DeviceList(BaseModel):
+    devices: list[ListedDevice]
 
 
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
@@ -99,6 +109,30 @@ def create_app(
             ConsistentRead=True,
         ).get("Item", {})
 
+    def customers_devices(customer_id: str) -> list[str]:
+        """Return the IDs of a customer's devices, sorted by ID.
+
+        The devices table is keyed by device ID, so only a scan can find a customer's
+        devices. A consistent read keeps a device just registered on the list, and
+        reading page after page keeps the list whole when the table answers in pages.
+        """
+        scan: ScanInputTypeDef = {
+            "TableName": DEVICES_TABLE,
+            "FilterExpression": "customer_id = :customer_id",
+            "ExpressionAttributeValues": {":customer_id": {"S": customer_id}},
+            "ConsistentRead": True,
+        }
+        device_ids: list[str] = []
+        while True:
+            page = dynamodb.scan(**scan)
+            device_ids.extend(
+                item["device_id"].get("S", "") for item in page.get("Items", [])
+            )
+            after = page.get("LastEvaluatedKey")
+            if after is None:
+                return sorted(device_ids)
+            scan["ExclusiveStartKey"] = after
+
     def authenticated_device(
         device_id: DeviceId,
         credential: Annotated[
@@ -144,6 +178,17 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="Telemetry not accepted, send it again"
             ) from error
+
+    @app.get("/devices")
+    def list_devices(
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> DeviceList:
+        return DeviceList(
+            devices=[
+                ListedDevice(device_id=device_id)
+                for device_id in customers_devices(customer_id)
+            ]
+        )
 
     @app.get("/devices/{device_id}")
     def read_device_state(
