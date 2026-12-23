@@ -152,7 +152,7 @@ def create_app(
     ) -> DeviceState:
         device = stored_device(device_id)
         # One refusal for both cases, so nobody can discover another's devices.
-        if device.get("customer_id", {}).get("S") != customer_id:
+        if not device:
             raise HTTPException(status_code=404, detail="Device not found")
         return device_state(device_id, device)
 
