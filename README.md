@@ -8,7 +8,7 @@ So far a customer can register a device and read its state, and a device can sen
 |---|---|---|
 | `POST /devices` | API key | Registers a device and returns its ID and its credential. The credential is never shown again. |
 | `GET /devices/{device_id}` | API key | Returns the device's state. `has_reported` is `false` until its first telemetry is processed. |
-| `POST /devices/{device_id}/telemetry` | Device credential | Queues a message and answers `202` once the queue has it. After any other answer, or none, the device can safely send the same message again, for up to 14 days. |
+| `POST /devices/{device_id}/telemetry` | Device credential | Queues a message and answers `202` once the queue has it. After a `5xx` answer, or none, the device can safely send the same message again, for up to 14 days. |
 
 A telemetry message looks like this:
 
@@ -21,10 +21,23 @@ A telemetry message looks like this:
 }
 ```
 
+Anything else is refused with `422` and the reason, and is never queued. So are messages beyond these limits:
+
+| Field | Limits |
+|---|---|
+| `message_id` | 1 to 128 characters |
+| `sequence_number` | A whole number from 0 to 2^63 - 1 |
+| `timestamp` | An ISO 8601 date and time with a time zone, not a number |
+| `readings` | At most 100, each a finite number with a name of 1 to 64 characters |
+
+Fields the service doesn't know are ignored, so that newer devices can send more.
+
 A device gives every new message a new ID and a higher sequence number, and resends a message with both unchanged. Messages can then arrive twice, late or in any order:
 
 - Each message counts once, as long as a device stops resending it 14 days after the first try.
 - The state shows the readings with the highest sequence number. Arrival time and the device's clock play no part.
+
+A message that can't be processed is tried 5 times, without holding up or repeating the others. It then moves to the `telemetry-dead-letters` queue for an operator to look at. SQS deletes it 14 days after the device sent it. A message that waits 7 days without being processed, because no consumer is running, is deleted too, so an outage must be fixed within that time.
 
 ## Development
 

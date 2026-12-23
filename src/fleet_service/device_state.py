@@ -1,10 +1,11 @@
 """What a device last reported: how it is stored, updated and read."""
 
 import json
+import re
 import time
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, FiniteFloat
 
 from fleet_service.setup import (
     DEVICES_TABLE,
@@ -20,11 +21,30 @@ if TYPE_CHECKING:
     )
 
 
+def _written_as_a_date(value: object) -> object:
+    """Refuse a bare number, which Pydantic would take as seconds or milliseconds."""
+    if isinstance(value, str) and re.match(r"\d{4}-\d{2}-\d{2}[Tt ]", value):
+        return value
+    raise ValueError("Must be an ISO 8601 date and time, like 2026-01-01T12:00:00Z")
+
+
 class TelemetryMessage(BaseModel):
-    message_id: str
-    sequence_number: int
-    timestamp: AwareDatetime
-    readings: dict[str, float]
+    """A message as a device sends it.
+
+    The limits keep out what DynamoDB can't store: keys over 1024 bytes, numbers over 38
+    digits and items over 400 KB. Such a message could never be processed.
+    """
+
+    message_id: Annotated[str, Field(min_length=1, max_length=128)]
+    sequence_number: Annotated[int, Field(strict=True, ge=0, lt=2**63)]
+    timestamp: Annotated[AwareDatetime, BeforeValidator(_written_as_a_date)]
+    readings: Annotated[
+        dict[
+            Annotated[str, Field(min_length=1, max_length=64)],
+            Annotated[FiniteFloat, Field(strict=True)],
+        ],
+        Field(max_length=100),
+    ]
 
 
 class QueuedTelemetry(BaseModel):
