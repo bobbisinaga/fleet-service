@@ -42,19 +42,20 @@ def create_app(dynamodb: "DynamoDBClient") -> FastAPI:
             customer = dynamodb.get_item(
                 TableName=CUSTOMERS_TABLE,
                 Key={"api_key_hash": {"S": secret_hash(api_key.credentials)}},
-            ).get("Item")
-            if customer is not None:
-                return customer["customer_id"]["S"]
+            ).get("Item", {})
+            customer_id = customer.get("customer_id", {}).get("S")
+            if customer_id is not None:
+                return customer_id
         raise HTTPException(
             status_code=401,
             detail="Missing or invalid API key",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    CustomerId = Annotated[str, Depends(authenticated_customer)]
-
     @app.post("/devices", status_code=201)
-    def register_device(customer_id: CustomerId) -> RegisteredDevice:
+    def register_device(
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> RegisteredDevice:
         device_id = str(uuid4())
         credential = secrets.token_urlsafe(32)
         dynamodb.put_item(
@@ -71,16 +72,16 @@ def create_app(dynamodb: "DynamoDBClient") -> FastAPI:
     def read_device_state(
         # DynamoDB rejects keys over 2048 bytes, so stop them here.
         device_id: Annotated[str, Path(max_length=64)],
-        customer_id: CustomerId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
     ) -> DeviceState:
         # A consistent read, so a device can be read as soon as it is registered.
         device = dynamodb.get_item(
             TableName=DEVICES_TABLE,
             Key={"device_id": {"S": device_id}},
             ConsistentRead=True,
-        ).get("Item")
+        ).get("Item", {})
         # One refusal for both cases, so nobody can discover another's devices.
-        if device is None or device["customer_id"]["S"] != customer_id:
+        if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
         return DeviceState(device_id=device_id, has_reported=False)
 
