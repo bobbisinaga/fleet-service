@@ -115,10 +115,6 @@ def apply_message(
                 "ADD message_count :one SET readings = :readings,"
                 " sequence_number = :sequence_number, reported_at = :reported_at"
             ),
-            "ConditionExpression": (
-                "attribute_not_exists(sequence_number)"
-                " OR sequence_number < :sequence_number"
-            ),
             "ExpressionAttributeValues": {
                 ":one": {"N": "1"},
                 ":readings": {"S": json.dumps(message.readings)},
