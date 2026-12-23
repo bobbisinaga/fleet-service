@@ -9,7 +9,7 @@ import sys
 
 # Listed here as well as in the workflow, so that a check dropped from the
 # workflow is reported as missing instead of silently no longer counting.
-EXPECTED_CHECKS = ("lint", "types", "test", "emails")
+EXPECTED_CHECKS = ("lint", "types", "test", "emails", "changed-tests")
 
 
 def main() -> int:
