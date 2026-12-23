@@ -1,0 +1,63 @@
+name: PR
+
+# Not `pull_request_target`, which would run a stranger's code with our secrets.
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  # One job per check instead of a matrix: `needs` reports a matrix as a single
+  # result, which would hide which check failed or is missing.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+      - run: make lint
+
+  types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+      - run: make types
+
+  # Also fails when branch coverage is below the floor in pyproject.toml.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+      - run: make test
+
+  pr-readiness:
+    name: PR Readiness
+    needs: [lint, types, test]
+    # Without this, a failed check would skip this job, and GitHub counts a
+    # skipped required check as passing.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 gates/pr_readiness.py <<< "$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

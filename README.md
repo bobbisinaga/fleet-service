@@ -19,3 +19,9 @@ uv run pytest -k never_reported             # tests whose name matches
 ```
 
 `make -j2 check` runs the same checks in parallel.
+
+## PR Readiness
+
+Every PR runs the same checks as `make check`, then **PR Readiness** gives the single verdict. It is green only when every expected check ran and passed: a check that failed, was skipped, was cancelled or is missing makes it red.
+
+A new check needs a target in the `Makefile`'s `check` list, a job in `.github/workflows/pr.yml`, a place in that workflow's `needs` list, and its name in `gates/pr_readiness.py`.
