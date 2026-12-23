@@ -8,7 +8,7 @@ lint:
 	uv run --locked ruff format --check .
 
 types:
-	uv run --locked mypy
+	uv run --locked pyright
 
 test:
 	uv run --locked pytest --cov

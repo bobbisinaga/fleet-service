@@ -13,7 +13,11 @@ class Fleet:
     """The Fleet Service as the outside world sees it: HTTP, plus customer setup."""
 
     def __init__(self) -> None:
-        self._dynamodb = boto3.client("dynamodb", region_name="eu-west-1")
+        # boto3.client is typed for every AWS service, but only DynamoDB's stubs are
+        # installed, so Pyright sees the other overloads as unknown.
+        self._dynamodb = boto3.client(  # pyright: ignore[reportUnknownMemberType]
+            "dynamodb", region_name="eu-west-1"
+        )
         create_tables(self._dynamodb)
         self.http = TestClient(create_app(self._dynamodb))
 

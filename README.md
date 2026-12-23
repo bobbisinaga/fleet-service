@@ -11,7 +11,7 @@ So far a customer can register a device and read its state. Every request needs 
 
 ## Development
 
-You need [uv](https://docs.astral.sh/uv/). Tests run against [moto](https://docs.getmoto.org/), an in-process imitation of AWS, so no AWS account or credentials are needed.
+You need [uv](https://docs.astral.sh/uv/) and [Node.js](https://nodejs.org/), which the type checker, Pyright, runs on. Tests run against [moto](https://docs.getmoto.org/), an in-process imitation of AWS, so no AWS account or credentials are needed.
 
 ```sh
 make check                                  # lint, types, and tests with coverage
