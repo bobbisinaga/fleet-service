@@ -54,6 +54,11 @@ uv run pytest -k never_reported             # tests whose name matches
 
 Every PR runs the same checks as `make check`, then **PR Readiness** gives the single verdict. It is green only when every expected check ran and passed: a check that failed, was skipped, was cancelled or is missing makes it red.
 
+`main` is protected by two GitHub rulesets:
+
+- **Everyone, the owner included**, needs a PR that is up to date with `main` and has a green PR Readiness from GitHub Actions. Force pushes are refused, and nobody can bypass this.
+- **Only the owner can update `main`**, and only by merging a PR. Otherwise anyone allowed to push a branch, such as a bot, could also merge.
+
 ### Changing an existing test
 
 A PR that changes, deletes, renames or skips an existing test is red until the owner of this repo applies the label `test-change-approved`. The same goes for the helpers, fixtures and data in `tests/`. New tests need nothing. Only the owner's own label counts, and applying or removing it updates the verdict without a new commit.
