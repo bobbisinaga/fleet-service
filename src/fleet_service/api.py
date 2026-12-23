@@ -200,8 +200,7 @@ def create_app(
 
         Without `limit` and `after`, the page holds every device. `after` starts the
         page at the first device that sorts after it, and `limit` cuts the page off.
-        A device ID is asked about, not read, so one that isn't the customer's is
-        answered like one that doesn't exist.
+        `after` need not be one of your devices.
         """
         # The whole list is still read, and the page is taken out of it.
         device_ids = customers_devices(customer_id)

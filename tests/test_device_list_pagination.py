@@ -103,8 +103,9 @@ def test_with_after_and_no_limit_the_page_holds_everything_that_follows(
     customer = fleet.new_customer()
     registered = register(fleet, customer, BIGGEST_PAGE + 5)
 
-    assert listed(fleet, customer, after=registered[100]) == registered[101:]
-    assert next_after(fleet, customer, after=registered[100]) is None
+    assert listed(fleet, customer) == registered
+    assert listed(fleet, customer, after=registered[0]) == registered[1:]
+    assert next_after(fleet, customer, after=registered[0]) is None
 
 
 def test_an_after_that_is_not_ones_of_the_customers_reveals_nothing(
