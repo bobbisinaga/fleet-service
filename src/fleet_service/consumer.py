@@ -49,7 +49,6 @@ def create_consumer(
             except Exception:
                 # Whatever went wrong, only this message should be tried again.
                 logger.exception("Could not process message %s", record["messageId"])
-                failures.append({"itemIdentifier": record["messageId"]})
         return {"batchItemFailures": failures}
 
     return handle
