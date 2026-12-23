@@ -1,5 +1,6 @@
 """Operator tasks that are deliberately not reachable through the API."""
 
+import json
 import secrets
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -14,6 +15,16 @@ if TYPE_CHECKING:
 CUSTOMERS_TABLE = "customers"
 DEVICES_TABLE = "devices"
 MESSAGES_TABLE = "messages"
+
+TELEMETRY_QUEUE = "telemetry"
+DEAD_LETTER_QUEUE = "telemetry-dead-letters"
+MAX_ATTEMPTS = 5
+
+# SQS deletes a message that waits longer than this, even if it was never tried. A dead
+# letter's age includes its time in the telemetry queue. So with 14 days, the longest
+# SQS allows, consumers can be down for a week and an operator still has a week to act.
+TELEMETRY_RETENTION_SECONDS = 7 * 24 * 60 * 60
+DEAD_LETTER_RETENTION_SECONDS = 14 * 24 * 60 * 60
 
 # A device may resend a message for 14 days, and SQS then keeps that copy for at most
 # 14 more, counting its time in a dead-letter queue. So a copy can arrive 28 days after
@@ -53,8 +64,29 @@ def _create_table(
 
 
 def create_telemetry_queue(sqs: "SQSClient") -> str:
-    """Create the queue that holds accepted telemetry and return its URL."""
-    return sqs.create_queue(QueueName="telemetry")["QueueUrl"]
+    """Create the queue that holds accepted telemetry and return its URL.
+
+    A message that keeps failing moves to a dead-letter queue, where an operator can
+    look at it.
+    """
+    dead_letter_queue_url = sqs.create_queue(
+        QueueName=DEAD_LETTER_QUEUE,
+        Attributes={"MessageRetentionPeriod": str(DEAD_LETTER_RETENTION_SECONDS)},
+    )["QueueUrl"]
+    dead_letter_queue_arn = sqs.get_queue_attributes(
+        QueueUrl=dead_letter_queue_url, AttributeNames=["QueueArn"]
+    )["Attributes"]["QueueArn"]
+    redrive_policy = {
+        "deadLetterTargetArn": dead_letter_queue_arn,
+        "maxReceiveCount": MAX_ATTEMPTS,
+    }
+    return sqs.create_queue(
+        QueueName=TELEMETRY_QUEUE,
+        Attributes={
+            "MessageRetentionPeriod": str(TELEMETRY_RETENTION_SECONDS),
+            "RedrivePolicy": json.dumps(redrive_policy),
+        },
+    )["QueueUrl"]
 
 
 def create_customer(dynamodb: "DynamoDBClient") -> str:

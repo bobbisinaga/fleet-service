@@ -1,11 +1,13 @@
 """The Fleet Service's HTTP API."""
 
+import json
 import secrets
 from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import Depends, FastAPI, HTTPException, Path
+from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
@@ -49,10 +51,28 @@ def unauthorized(detail: str) -> HTTPException:
     )
 
 
+def refuse_malformed(_request: Request, error: RequestValidationError) -> Response:
+    """Say what is wrong with a request, without repeating what was sent.
+
+    FastAPI's own handler repeats it, and crashes on input that JSON can't hold, such as
+    an infinite reading.
+    """
+    reasons = [
+        {"type": reason["type"], "loc": reason["loc"], "msg": reason["msg"]}
+        for reason in error.errors()
+    ]
+    # A location can include a name the device chose. json.dumps escapes any that isn't
+    # valid text, where JSONResponse would crash.
+    return Response(
+        json.dumps({"detail": reasons}), status_code=422, media_type="application/json"
+    )
+
+
 def create_app(
     dynamodb: "DynamoDBClient", sqs: "SQSClient", telemetry_queue_url: str
 ) -> FastAPI:
     app = FastAPI(title="Fleet Service")
+    app.exception_handler(RequestValidationError)(refuse_malformed)
 
     def authenticated_customer(
         api_key: Annotated[
@@ -115,10 +135,10 @@ def create_app(
         message: TelemetryMessage,
     ) -> None:
         queued = QueuedTelemetry(device_id=device_id, message=message)
+        # SQS refuses a few Unicode characters, so send them escaped.
+        body = queued.model_dump_json(ensure_ascii=True)
         try:
-            sqs.send_message(
-                QueueUrl=telemetry_queue_url, MessageBody=queued.model_dump_json()
-            )
+            sqs.send_message(QueueUrl=telemetry_queue_url, MessageBody=body)
         except (BotoCoreError, ClientError) as error:
             # The queue may have taken it all the same. Sending again is safe.
             raise HTTPException(
