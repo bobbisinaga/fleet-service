@@ -104,7 +104,6 @@ def apply_message(
                 "message_id": {"S": message.message_id},
                 "expires_at": {"N": str(int(time.time()) + MESSAGE_ID_MEMORY_SECONDS)},
             },
-            "ConditionExpression": "attribute_not_exists(message_id)",
         }
     }
     count_and_replace: TransactWriteItemTypeDef = {
