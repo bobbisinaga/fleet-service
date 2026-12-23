@@ -4,15 +4,24 @@ import secrets
 from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, FastAPI, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from fleet_service.device_state import (
+    DeviceState,
+    QueuedTelemetry,
+    TelemetryMessage,
+    device_state,
+)
 from fleet_service.secret_hash import secret_hash
 from fleet_service.setup import CUSTOMERS_TABLE, DEVICES_TABLE
 
 if TYPE_CHECKING:
     from types_boto3_dynamodb import DynamoDBClient
+    from types_boto3_dynamodb.type_defs import AttributeValueTypeDef
+    from types_boto3_sqs import SQSClient
 
 
 class RegisteredDevice(BaseModel):
@@ -20,16 +29,29 @@ class RegisteredDevice(BaseModel):
     credential: str
 
 
-class DeviceState(BaseModel):
-    device_id: str
-    has_reported: bool
+# DynamoDB rejects keys over 2048 bytes, so stop them here.
+DeviceId = Annotated[str, Path(max_length=64)]
+
+# auto_error is off so that a missing secret and a wrong one get the same refusal.
+api_key_header = HTTPBearer(
+    auto_error=False, scheme_name="API key", description="A customer's API key"
+)
+credential_header = HTTPBearer(
+    auto_error=False,
+    scheme_name="Device credential",
+    description="The credential a device was given at registration",
+)
 
 
-# auto_error is off so that a missing key and an unknown one get the same refusal.
-api_key_header = HTTPBearer(auto_error=False, description="A customer's API key")
+def unauthorized(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=401, detail=detail, headers={"WWW-Authenticate": "Bearer"}
+    )
 
 
-def create_app(dynamodb: "DynamoDBClient") -> FastAPI:
+def create_app(
+    dynamodb: "DynamoDBClient", sqs: "SQSClient", telemetry_queue_url: str
+) -> FastAPI:
     app = FastAPI(title="Fleet Service")
 
     def authenticated_customer(
@@ -46,11 +68,30 @@ def create_app(dynamodb: "DynamoDBClient") -> FastAPI:
             customer_id = customer.get("customer_id", {}).get("S")
             if customer_id is not None:
                 return customer_id
-        raise HTTPException(
-            status_code=401,
-            detail="Missing or invalid API key",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise unauthorized("Missing or invalid API key")
+
+    def stored_device(device_id: str) -> "dict[str, AttributeValueTypeDef]":
+        """Return the device's stored item, or an empty one if it doesn't exist."""
+        # A consistent read, so a device can be used as soon as it is registered.
+        return dynamodb.get_item(
+            TableName=DEVICES_TABLE,
+            Key={"device_id": {"S": device_id}},
+            ConsistentRead=True,
+        ).get("Item", {})
+
+    def authenticated_device(
+        device_id: DeviceId,
+        credential: Annotated[
+            HTTPAuthorizationCredentials | None, Depends(credential_header)
+        ],
+    ) -> str:
+        """Return the device ID in the path if the request has its credential."""
+        if credential is not None:
+            stored_hash = stored_device(device_id).get("credential_hash", {}).get("S")
+            if stored_hash == secret_hash(credential.credentials):
+                return device_id
+        # One refusal for every case, so a device can't discover which others exist.
+        raise unauthorized("Missing or invalid device credential")
 
     @app.post("/devices", status_code=201)
     def register_device(
@@ -68,21 +109,31 @@ def create_app(dynamodb: "DynamoDBClient") -> FastAPI:
         )
         return RegisteredDevice(device_id=device_id, credential=credential)
 
+    @app.post("/devices/{device_id}/telemetry", status_code=202)
+    def send_telemetry(
+        device_id: Annotated[str, Depends(authenticated_device)],
+        message: TelemetryMessage,
+    ) -> None:
+        queued = QueuedTelemetry(device_id=device_id, message=message)
+        try:
+            sqs.send_message(
+                QueueUrl=telemetry_queue_url, MessageBody=queued.model_dump_json()
+            )
+        except (BotoCoreError, ClientError) as error:
+            # The queue may have taken it all the same. Sending again is safe.
+            raise HTTPException(
+                status_code=503, detail="Telemetry not accepted, send it again"
+            ) from error
+
     @app.get("/devices/{device_id}")
     def read_device_state(
-        # DynamoDB rejects keys over 2048 bytes, so stop them here.
-        device_id: Annotated[str, Path(max_length=64)],
+        device_id: DeviceId,
         customer_id: Annotated[str, Depends(authenticated_customer)],
     ) -> DeviceState:
-        # A consistent read, so a device can be read as soon as it is registered.
-        device = dynamodb.get_item(
-            TableName=DEVICES_TABLE,
-            Key={"device_id": {"S": device_id}},
-            ConsistentRead=True,
-        ).get("Item", {})
+        device = stored_device(device_id)
         # One refusal for both cases, so nobody can discover another's devices.
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
-        return DeviceState(device_id=device_id, has_reported=False)
+        return device_state(device_id, device)
 
     return app

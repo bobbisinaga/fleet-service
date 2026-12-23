@@ -18,12 +18,13 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",
-    "moto[dynamodb]>=5.2.7",
+    "hypothesis>=6.177.3",
+    "moto[dynamodb,sqs]>=5.2.7",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
-    "types-boto3[dynamodb]>=1.44.23",
+    "types-boto3[dynamodb,sqs]>=1.44.23",
 ]
 
 [tool.ruff.lint]
