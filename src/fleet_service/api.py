@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
@@ -38,11 +38,22 @@ class ListedDevice(BaseModel):
 
 
 class DeviceList(BaseModel):
+    """A page of a customer's devices.
+
+    `next_after` is the last device ID on the page when more devices follow, and is
+    left out otherwise, so a page that holds everything has no `next_after`.
+    """
+
     devices: list[ListedDevice]
+    next_after: str | None = None
 
 
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
 DeviceId = Annotated[str, Path(max_length=64)]
+
+# How many devices a page of the list can hold, so a customer with thousands of them
+# doesn't have to take them all at once.
+MAX_PAGE = 100
 
 # auto_error is off so that a missing secret and a wrong one get the same refusal.
 api_key_header = HTTPBearer(
@@ -179,15 +190,28 @@ def create_app(
                 status_code=503, detail="Telemetry not accepted, send it again"
             ) from error
 
-    @app.get("/devices")
+    @app.get("/devices", response_model_exclude_none=True)
     def list_devices(
         customer_id: Annotated[str, Depends(authenticated_customer)],
+        limit: Annotated[int | None, Query(ge=1, le=MAX_PAGE)] = None,
+        after: Annotated[str | None, Query(max_length=64)] = None,
     ) -> DeviceList:
+        """Return a page of the customer's devices.
+
+        Without `limit` and `after`, the page holds every device. `after` starts the
+        page at the first device that sorts after it, and `limit` cuts the page off.
+        A device ID is asked about, not read, so one that isn't the customer's is
+        answered like one that doesn't exist.
+        """
+        # The whole list is still read, and the page is taken out of it.
+        device_ids = customers_devices(customer_id)
+        if after is not None:
+            device_ids = [device_id for device_id in device_ids if device_id > after]
+        page = device_ids if limit is None else device_ids[:limit]
+        more_devices_follow = limit is not None and len(device_ids) > limit
         return DeviceList(
-            devices=[
-                ListedDevice(device_id=device_id)
-                for device_id in customers_devices(customer_id)
-            ]
+            devices=[ListedDevice(device_id=device_id) for device_id in page],
+            next_after=page[-1] if more_devices_follow else None,
         )
 
     @app.get("/devices/{device_id}")

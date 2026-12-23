@@ -7,7 +7,7 @@ So far a customer can register a device, list the devices they have and read one
 | Request | Secret | Result |
 |---|---|---|
 | `POST /devices` | API key | Registers a device and returns its ID and its credential. The credential is never shown again. |
-| `GET /devices` | API key | Lists the customer's devices, sorted by device ID. Only the IDs are in the list. |
+| `GET /devices` | API key | Lists the customer's devices, sorted by device ID. Only the IDs are in the list. It can be asked for a page with `limit`, from 1 to 100, and `after`, a device ID: the list then holds at most `limit` devices, starting with the first ID that sorts after `after`, and `next_after`, the last ID on the page, when more devices follow. |
 | `GET /devices/{device_id}` | API key | Returns the device's state. `has_reported` is `false` until its first telemetry is processed. |
 | `POST /devices/{device_id}/telemetry` | Device credential | Queues a message and answers `202` once the queue has it. After a `5xx` answer, or none, the device can safely send the same message again, for up to 14 days. |
 
