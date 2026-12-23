@@ -46,9 +46,24 @@ jobs:
           version: "0.11.30"
       - run: make test
 
+  emails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The PR's own commits with their history, not GitHub's trial merge.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+      - run: make emails
+
   pr-readiness:
     name: PR Readiness
-    needs: [lint, types, test]
+    needs: [lint, types, test, emails]
     # Without this, a failed check would skip this job, and GitHub counts a
     # skipped required check as passing.
     if: always()

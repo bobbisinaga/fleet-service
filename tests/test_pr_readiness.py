@@ -20,8 +20,11 @@ def pr_readiness(results: dict[str, str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+ALL_PASSED = dict.fromkeys(["lint", "types", "test", "emails"], "success")
+
+
 def test_green_when_every_expected_check_passed() -> None:
-    verdict = pr_readiness({"lint": "success", "types": "success", "test": "success"})
+    verdict = pr_readiness(ALL_PASSED)
 
     assert verdict.returncode == 0
     assert "PR Readiness: green" in verdict.stdout
@@ -29,7 +32,7 @@ def test_green_when_every_expected_check_passed() -> None:
 
 @pytest.mark.parametrize("result", ["failure", "skipped", "cancelled"])
 def test_red_when_an_expected_check_did_not_pass(result: str) -> None:
-    verdict = pr_readiness({"lint": "success", "types": result, "test": "success"})
+    verdict = pr_readiness(ALL_PASSED | {"types": result})
 
     assert verdict.returncode == 1
     assert "PR Readiness: red" in verdict.stdout
@@ -37,7 +40,9 @@ def test_red_when_an_expected_check_did_not_pass(result: str) -> None:
 
 
 def test_red_when_an_expected_check_is_missing() -> None:
-    verdict = pr_readiness({"lint": "success", "types": "success"})
+    verdict = pr_readiness(
+        {check: result for check, result in ALL_PASSED.items() if check != "test"}
+    )
 
     assert verdict.returncode == 1
     assert "PR Readiness: red" in verdict.stdout
@@ -45,9 +50,7 @@ def test_red_when_an_expected_check_is_missing() -> None:
 
 
 def test_red_when_a_check_nobody_listed_as_expected_fails() -> None:
-    verdict = pr_readiness(
-        {"lint": "success", "types": "success", "test": "success", "new": "failure"}
-    )
+    verdict = pr_readiness(ALL_PASSED | {"new": "failure"})
 
     assert verdict.returncode == 1
     assert "new: failure" in verdict.stdout
