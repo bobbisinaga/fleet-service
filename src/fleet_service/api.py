@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from typing import TYPE_CHECKING, Annotated, NoReturn
+from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -52,6 +52,12 @@ class DeviceName(BaseModel):
     """What a request to name a device carries, and the limits a name obeys."""
 
     name: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class Health(BaseModel):
+    """What the health check says while the service is running."""
+
+    status: Literal["ok"]
 
 
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
@@ -106,6 +112,16 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="Fleet Service")
     app.exception_handler(RequestValidationError)(refuse_malformed)
+
+    @app.get("/health")
+    def health() -> Health:
+        """Say that the service is running.
+
+        It needs no secret, and it reads nothing, so it answers whatever else is
+        happening: a load balancer or an operator can use it to tell the service
+        itself is up from the database or the queue being down.
+        """
+        return Health(status="ok")
 
     def authenticated_customer(
         api_key: Annotated[

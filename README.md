@@ -2,10 +2,11 @@
 
 A backend for generic connected devices: it takes in telemetry, keeps each device's current state and delivers commands.
 
-So far a customer can register a device, list the devices they have, read one's state, name one and remove one, and a device can send telemetry. Every request needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
+So far a customer can register a device, list the devices they have, read one's state, name one and remove one, and a device can send telemetry. Every request except the health check needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
 
 | Request | Secret | Result |
 |---|---|---|
+| `GET /health` | None | Says the service is running: `200` and `{"status": "ok"}`. It takes no secret and answers the same with an invalid one, and it reads nothing, so it answers while the database or the queue is down too. |
 | `POST /devices` | API key | Registers a device and returns its ID and its credential. The credential is never shown again. |
 | `GET /devices` | API key | Lists the customer's devices, sorted by device ID. Only the IDs are in the list. It can be asked for a page with `limit`, from 1 to 100, and `after`, a device ID: the list then holds at most `limit` devices, starting with the first ID that sorts after `after`, and `next_after`, the last ID on the page, when more devices follow. |
 | `GET /devices/{device_id}` | API key | Returns the device's state, with its `name` when the customer has given it one. `has_reported` is `false` until its first telemetry is processed. |
