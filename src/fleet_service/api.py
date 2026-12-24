@@ -117,6 +117,9 @@ def sent_at() -> str:
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
 DeviceId = Annotated[str, Path(max_length=64)]
 
+# A command ID is part of an item's key as well, so the same limit applies to it.
+CommandId = Annotated[str, Path(max_length=64)]
+
 # How many devices a page of the list can hold, so a customer with thousands of them
 # doesn't have to take them all at once.
 MAX_PAGE = 100
@@ -251,7 +254,14 @@ def create_app(
         query: QueryInputTypeDef = {
             "TableName": COMMANDS_TABLE,
             "KeyConditionExpression": "device_id = :device_id",
-            "ExpressionAttributeValues": {":device_id": {"S": device_id}},
+            # A command the device has acknowledged has left its wait, so it is
+            # not waiting for it any more however many there are.
+            "FilterExpression": "#status = :pending",
+            "ExpressionAttributeNames": {"#status": "status"},
+            "ExpressionAttributeValues": {
+                ":device_id": {"S": device_id},
+                ":pending": {"S": "pending"},
+            },
             "ConsistentRead": True,
         }
         commands: list[tuple[str, str, str]] = []
@@ -376,6 +386,36 @@ def create_app(
                 for _sent_at, command_id, name in sorted(pending_commands(device_id))
             ]
         )
+
+    @app.post(
+        "/devices/{device_id}/commands/{command_id}/acknowledgement", status_code=204
+    )
+    def acknowledge_command(
+        device_id: Annotated[str, Depends(authenticated_device)],
+        command_id: CommandId,
+    ) -> None:
+        """Record that the device has taken the command, which ends its wait.
+
+        The key holds the device as well as the command, so a command of another
+        device is not there either, and both are refused in the same way. Writing
+        the same acknowledgement again sets the same status, so a device that
+        never heard the answer can safely ask again.
+        """
+        try:
+            dynamodb.update_item(
+                TableName=COMMANDS_TABLE,
+                Key={"device_id": {"S": device_id}, "command_id": {"S": command_id}},
+                # "status" is a DynamoDB reserved word, so it goes in by name.
+                UpdateExpression="SET #status = :acknowledged",
+                ExpressionAttributeNames={"#status": "status"},
+                # Only a command that was sent can be acknowledged, so that one of
+                # another device and one that never was get the same refusal, and
+                # nothing is written for either.
+                ConditionExpression="attribute_exists(command_id)",
+                ExpressionAttributeValues={":acknowledged": {"S": "acknowledged"}},
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
 
     @app.get("/devices", response_model_exclude_none=True)
     def list_devices(
