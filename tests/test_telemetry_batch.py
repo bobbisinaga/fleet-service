@@ -1,6 +1,7 @@
 """Sending several messages that a device has stored, in one request."""
 
 import pytest
+from botocore.exceptions import ClientError
 from conftest import Device, Fleet
 from httpx2 import Response
 from test_telemetry import message
@@ -189,6 +190,28 @@ def test_a_batch_the_queue_did_not_take_is_refused_like_a_single_message(
     assert response.json() == single.json()
 
 
+def test_a_batch_the_queue_took_only_partly_is_not_accepted(fleet: Fleet) -> None:
+    device = fleet.new_device()
+    batch = {"messages": messages(3)}
+    sent: list[object] = []
+
+    def lose_the_second(**_: object) -> None:
+        sent.append(None)
+        if len(sent) == 2:
+            raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "SendMessage")
+
+    # The Fleet can only lose the whole queue, so the test has to reach in for it.
+    queue = fleet._sqs  # pyright: ignore[reportPrivateUsage]
+    queue.meta.events.register("provide-client-params.sqs.SendMessage", lose_the_second)
+
+    assert send(fleet, device, batch).status_code == 503
+    fleet.deliver_telemetry()
+    assert send(fleet, device, batch).status_code == 202
+    fleet.deliver_telemetry()
+
+    assert device.state()["message_count"] == 3
+
+
 def test_a_batch_is_refused_like_a_single_message_without_the_credential(
     fleet: Fleet,
 ) -> None:
@@ -204,14 +227,13 @@ def test_a_batch_is_refused_like_a_single_message_without_the_credential(
     assert batched.content == single.content
 
 
-@pytest.mark.parametrize("kind", ["no credential", "the owner's API key"])
-def test_a_batch_needs_the_devices_own_credential(fleet: Fleet, kind: str) -> None:
+def test_a_batch_needs_the_devices_own_credential(fleet: Fleet) -> None:
     owner = fleet.new_customer()
     device_id = fleet.http.post("/devices", headers=owner).json()["device_id"]
 
     response = fleet.http.post(
         f"/devices/{device_id}/telemetry/batch",
-        headers={} if kind == "no credential" else owner,
+        headers=owner,
         json={"messages": [VALID]},
     )
 
