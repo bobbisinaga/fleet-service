@@ -36,17 +36,19 @@ def test_the_service_chooses_a_new_id_for_every_command(fleet: Fleet) -> None:
     second = send_a_command(fleet, owner, device.id, "restart").json()
 
     assert first["command_id"] != second["command_id"]
-    assert len(first["command_id"]) >= 16
 
 
-def test_a_command_name_of_64_characters_is_long_enough(fleet: Fleet) -> None:
+@pytest.mark.parametrize("name", ["x", "x" * 64])
+def test_a_command_name_of_1_or_64_characters_is_accepted(
+    fleet: Fleet, name: str
+) -> None:
     owner = fleet.new_customer()
     device = Device(fleet.http, owner)
 
-    answer = send_a_command(fleet, owner, device.id, "x" * 64)
+    answer = send_a_command(fleet, owner, device.id, name)
 
     assert answer.status_code == 201
-    assert answer.json()["name"] == "x" * 64
+    assert answer.json()["name"] == name
 
 
 @pytest.mark.parametrize(

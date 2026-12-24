@@ -70,12 +70,7 @@ class StoredCommand(BaseModel):
 
 
 def sent_at() -> str:
-    """When a command was sent, to the microsecond, as the devices read them.
-
-    A device takes its commands in the order they were sent, so the time is stored
-    with enough of it to tell two commands apart. ISO 8601 in UTC keeps a later
-    command sorting after an earlier one.
-    """
+    """Return the time in UTC, always to the microsecond, so that text sorts by time."""
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
@@ -233,7 +228,7 @@ def create_app(
         command: CommandName,
         customer_id: Annotated[str, Depends(authenticated_customer)],
     ) -> StoredCommand:
-        """Take the command in the body and keep it until the device takes it."""
+        """Store the command in the body as pending."""
         device = stored_device(device_id)
         # One refusal for both cases, so nobody can discover another's devices.
         if device.get("customer_id", {}).get("S") != customer_id:
