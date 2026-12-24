@@ -10,7 +10,7 @@ So far a customer can register a device, list the devices they have, read one's 
 | `GET /devices` | API key | Lists the customer's devices, sorted by device ID. Only the IDs are in the list. It can be asked for a page with `limit`, from 1 to 100, and `after`, a device ID: the list then holds at most `limit` devices, starting with the first ID that sorts after `after`, and `next_after`, the last ID on the page, when more devices follow. |
 | `GET /devices/{device_id}` | API key | Returns the device's state, with its `name` when the customer has given it one. `has_reported` is `false` until its first telemetry is processed. |
 | `PUT /devices/{device_id}/name` | API key | Gives the device the name in the body, `{"name": "Front door"}`, and answers `204` with no body. A name is text of 1 to 64 characters, and naming it again replaces the name. |
-| `DELETE /devices/{device_id}` | API key | Removes the device and answers `204` with no body. The device leaves the list, reading its state is refused like that of a device that never existed, and its credential stops working. Telemetry it sent but that is processed after the removal changes nothing, even a message that is late. |
+| `DELETE /devices/{device_id}` | API key | Removes the device and answers `204` with no body. The device leaves the list, reading its state is refused like that of a device that never existed, and its credential stops working. Telemetry still in the queue at the removal changes nothing. |
 | `POST /devices/{device_id}/telemetry` | Device credential | Queues a message and answers `202` once the queue has it. After a `5xx` answer, or none, the device can safely send the same message again, for up to 14 days. |
 
 A telemetry message looks like this:

@@ -255,7 +255,7 @@ def create_app(
                 UpdateExpression="SET #name = :name",
                 ExpressionAttributeNames={"#name": "name"},
                 # The device is still there, so that a removal that lands between the
-                # read and this write leaves it removed, not a nameless shell.
+                # read and this write leaves it removed, not a record with only a name.
                 ConditionExpression="customer_id = :customer_id",
                 ExpressionAttributeValues={
                     ":name": {"S": name.name},

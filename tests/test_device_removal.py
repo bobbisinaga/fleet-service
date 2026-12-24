@@ -21,6 +21,14 @@ def listed(fleet: Fleet, headers: dict[str, str]) -> list[str]:
     return [device["device_id"] for device in response.json()["devices"]]
 
 
+def nothing_is_left_of_the_device() -> bool:
+    """Look in the table itself: the API hides a leftover that has no owner."""
+    database = boto3.client(  # pyright: ignore[reportUnknownMemberType]
+        "dynamodb", region_name="eu-west-1"
+    )
+    return database.scan(TableName=DEVICES_TABLE)["Items"] == []
+
+
 def test_a_customer_removes_a_device_and_gets_no_body_back(fleet: Fleet) -> None:
     owner = fleet.new_customer()
     device = Device(fleet.http, owner)
@@ -82,6 +90,7 @@ def test_telemetry_accepted_before_the_removal_does_not_bring_the_device_back(
     assert state.status_code == 404
     assert listed(fleet, owner) == []
     assert fleet.take_dead_letters() == []
+    assert nothing_is_left_of_the_device()
 
 
 def test_a_late_message_does_not_bring_the_device_back_partly(fleet: Fleet) -> None:
@@ -99,6 +108,7 @@ def test_a_late_message_does_not_bring_the_device_back_partly(fleet: Fleet) -> N
     assert state.status_code == 404
     assert listed(fleet, owner) == []
     assert fleet.take_dead_letters() == []
+    assert nothing_is_left_of_the_device()
 
 
 def test_a_message_counted_before_the_removal_is_not_counted_again_after_it(
