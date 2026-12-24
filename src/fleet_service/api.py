@@ -54,6 +54,24 @@ class DeviceName(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
 
 
+# How many messages one request can take, so an offline device doesn't have to hold a
+# request open for everything it has stored.
+MAX_BATCH = 10
+
+
+class TelemetryBatch(BaseModel):
+    """What a request to send several messages at once carries.
+
+    A device that was offline has stored messages and sends them all in one request.
+    Each one is shaped like the single message, so a device sends the same thing
+    however many it has.
+    """
+
+    messages: Annotated[
+        list[TelemetryMessage], Field(min_length=1, max_length=MAX_BATCH)
+    ]
+
+
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
 DeviceId = Annotated[str, Path(max_length=64)]
 
@@ -186,12 +204,8 @@ def create_app(
         )
         return RegisteredDevice(device_id=device_id, credential=credential)
 
-    @app.post("/devices/{device_id}/telemetry", status_code=202)
-    def send_telemetry(
-        device_id: Annotated[str, Depends(authenticated_device)],
-        message: TelemetryMessage,
-    ) -> None:
-        queued = QueuedTelemetry(device_id=device_id, message=message)
+    def queue_telemetry(queued: QueuedTelemetry) -> None:
+        """Put one message on the queue, and refuse what the queue refuses."""
         # SQS refuses a few Unicode characters, so send them escaped.
         body = queued.model_dump_json(ensure_ascii=True)
         try:
@@ -201,6 +215,26 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="Telemetry not accepted, send it again"
             ) from error
+
+    @app.post("/devices/{device_id}/telemetry", status_code=202)
+    def send_telemetry(
+        device_id: Annotated[str, Depends(authenticated_device)],
+        message: TelemetryMessage,
+    ) -> None:
+        queue_telemetry(QueuedTelemetry(device_id=device_id, message=message))
+
+    @app.post("/devices/{device_id}/telemetry/batch", status_code=202)
+    def send_telemetry_batch(
+        device_id: Annotated[str, Depends(authenticated_device)],
+        batch: TelemetryBatch,
+    ) -> None:
+        """Queue every message of a device that was offline, in one request.
+
+        Each message goes on the queue on its own, so that a batch is processed just
+        like the same messages sent one by one.
+        """
+        for message in batch.messages:
+            queue_telemetry(QueuedTelemetry(device_id=device_id, message=message))
 
     @app.get("/devices", response_model_exclude_none=True)
     def list_devices(

@@ -12,6 +12,7 @@ So far a customer can register a device, list the devices they have, read one's 
 | `PUT /devices/{device_id}/name` | API key | Gives the device the name in the body, `{"name": "Front door"}`, and answers `204` with no body. A name is text of 1 to 64 characters, and naming it again replaces the name. |
 | `DELETE /devices/{device_id}` | API key | Removes the device and answers `204` with no body. The device leaves the list, reading its state is refused like that of a device that never existed, and its credential stops working. Telemetry still in the queue at the removal changes nothing. |
 | `POST /devices/{device_id}/telemetry` | Device credential | Queues a message and answers `202` once the queue has it. After a `5xx` answer, or none, the device can safely send the same message again, for up to 14 days. |
+| `POST /devices/{device_id}/telemetry/batch` | Device credential | Queues 1 to 10 messages, `{"messages": [ ... ]}`, each shaped like the single message, and answers `202` once the queue has taken every one. If the queue didn't take them all, it answers like the single one and the device sends the whole batch again: some may already be queued, and each message still counts once. A batch with no message, more than 10, or a malformed one is refused with `422`, and none of it is queued. |
 
 A telemetry message looks like this:
 
