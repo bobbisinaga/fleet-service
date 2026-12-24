@@ -1,18 +1,13 @@
 """What `GET /devices/{device_id}/commands` gives the device that asks."""
 
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable
+from typing import Any
 
-import boto3
 import pytest
 from conftest import Device, Fleet
-from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from fleet_service.api import create_app
 from fleet_service.setup import COMMANDS_TABLE
-
-if TYPE_CHECKING:
-    from types_boto3_dynamodb import DynamoDBClient
 
 
 def send_a_command(
@@ -36,6 +31,31 @@ def pending(fleet: Fleet, device: Device) -> list[dict[str, str]]:
     return answer.json()["commands"]
 
 
+def send_eight(fleet: Fleet, owner: dict[str, str], device: Device) -> list[str]:
+    """Send commands and return their IDs in order.
+
+    The table sorts by the random ID, so fewer could come back in order by luck.
+    """
+    return [
+        send_a_command(fleet, owner, device.id, f"step-{number}").json()["command_id"]
+        for number in range(8)
+    ]
+
+
+def before_each(
+    fleet: Fleet, operation: str, change: Callable[[dict[str, Any]], None]
+) -> None:
+    """See, or change, what the service asks of the database."""
+
+    def handler(params: dict[str, Any], **_: object) -> None:
+        change(params)
+
+    database = fleet._dynamodb  # pyright: ignore[reportPrivateUsage]
+    database.meta.events.register(
+        f"provide-client-params.dynamodb.{operation}", handler
+    )
+
+
 def test_a_device_gets_the_command_its_customer_sent(fleet: Fleet) -> None:
     owner = fleet.new_customer()
     device = Device(fleet.http, owner)
@@ -55,10 +75,8 @@ def test_a_device_with_no_pending_commands_gets_an_empty_list(fleet: Fleet) -> N
 def test_the_commands_come_oldest_first(fleet: Fleet) -> None:
     owner = fleet.new_customer()
     device = Device(fleet.http, owner)
-    sent = [
-        send_a_command(fleet, owner, device.id, name).json()["command_id"]
-        for name in ("restart", "reboot", "shutdown")
-    ]
+
+    sent = send_eight(fleet, owner, device)
 
     assert [command["command_id"] for command in pending(fleet, device)] == sent
 
@@ -80,24 +98,18 @@ def test_commands_sent_in_the_same_microsecond_come_in_the_same_order(
 ) -> None:
     owner = fleet.new_customer()
     device = Device(fleet.http, owner)
-    command_id = send_a_command(fleet, owner, device.id, "restart").json()["command_id"]
-    # A second command stored as if it had been sent in the same microsecond.
-    database = boto3.client(  # pyright: ignore[reportUnknownMemberType]
-        "dynamodb", region_name="eu-west-1"
-    )
-    stored = database.scan(
-        TableName=COMMANDS_TABLE,
-        FilterExpression="command_id = :command_id",
-        ExpressionAttributeValues={":command_id": {"S": command_id}},
-    )["Items"][0]
-    database.put_item(
-        TableName=COMMANDS_TABLE, Item={**stored, "command_id": {"S": "twin"}}
-    )
+
+    def stop_the_clock(params: dict[str, Any]) -> None:
+        if params["TableName"] == COMMANDS_TABLE:
+            params["Item"]["sent_at"] = {"S": "2026-01-01T12:00:00.000000+00:00"}
+
+    before_each(fleet, "PutItem", stop_the_clock)
+    sent = send_eight(fleet, owner, device)
 
     first = [command["command_id"] for command in pending(fleet, device)]
     again = [command["command_id"] for command in pending(fleet, device)]
 
-    assert sorted(first) == sorted([command_id, "twin"])
+    assert sorted(first) == sorted(sent)
     assert first == again
 
 
@@ -144,9 +156,11 @@ def test_a_customer_s_api_key_is_refused_like_an_invalid_credential(
     send_a_command(fleet, owner, device.id, "restart")
 
     refused = fetch(fleet, owner, device.id)
+    invalid = fetch(fleet, {"Authorization": "Bearer not-a-real-key"}, device.id)
 
-    assert refused.status_code == 401
-    assert refused.headers["WWW-Authenticate"] == "Bearer"
+    assert refused.status_code == invalid.status_code == 401
+    assert refused.content == invalid.content
+    assert refused.headers == invalid.headers
     assert pending(fleet, device) != []
 
 
@@ -165,38 +179,24 @@ def test_an_oversized_device_id_is_refused(fleet: Fleet) -> None:
     assert fetch(fleet, device.auth, "x" * 3000).status_code == 422
 
 
-class PageByPage:
-    """A database that answers every query with one item, so the pages are many."""
-
-    def __init__(self, dynamodb: "DynamoDBClient") -> None:
-        self._dynamodb = dynamodb
-
-    def query(self, **query: Any) -> Any:
-        """Answer the query with a single item, as if the page were full."""
-        return self._dynamodb.query(Limit=1, **query)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._dynamodb, name)
-
-
 def test_the_list_is_complete_when_the_table_answers_in_pages(fleet: Fleet) -> None:
     owner = fleet.new_customer()
     device = Device(fleet.http, owner)
-    sent = [
-        send_a_command(fleet, owner, device.id, name).json()["command_id"]
-        for name in ("restart", "reboot", "shutdown")
-    ]
+    sent = send_eight(fleet, owner, device)
+    before_each(fleet, "Query", lambda params: params.update(Limit=1))
 
-    database = boto3.client(  # pyright: ignore[reportUnknownMemberType]
-        "dynamodb", region_name="eu-west-1"
-    )
-    queue = boto3.client(  # pyright: ignore[reportUnknownMemberType]
-        "sqs", region_name="eu-west-1"
-    )
-    http = TestClient(
-        create_app(cast("DynamoDBClient", PageByPage(database)), queue, "no-such-queue")
-    )
-    answer = http.get(f"/devices/{device.id}/commands", headers=device.auth)
+    assert [command["command_id"] for command in pending(fleet, device)] == sent
 
-    assert answer.status_code == 200, answer.text
-    assert [command["command_id"] for command in answer.json()["commands"]] == sent
+
+def test_the_commands_are_read_with_a_consistent_read(fleet: Fleet) -> None:
+    """Otherwise DynamoDB may leave out a new command. Moto never does."""
+    owner = fleet.new_customer()
+    device = Device(fleet.http, owner)
+    send_a_command(fleet, owner, device.id, "restart")
+    consistent: list[object] = []
+    before_each(
+        fleet, "Query", lambda params: consistent.append(params.get("ConsistentRead"))
+    )
+
+    assert len(pending(fleet, device)) == 1
+    assert consistent == [True]

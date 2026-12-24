@@ -59,6 +59,23 @@ class DeviceName(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
 
 
+# The most messages one request can take, which bounds how long it runs.
+MAX_BATCH = 10
+
+
+class TelemetryBatch(BaseModel):
+    """What a request to send several messages at once carries.
+
+    A device that was offline has stored messages and sends them all in one request.
+    Each one is shaped like the single message, so a device sends the same thing
+    however many it has.
+    """
+
+    messages: Annotated[
+        list[TelemetryMessage], Field(min_length=1, max_length=MAX_BATCH)
+    ]
+
+
 class Health(BaseModel):
     """What the health check says while the service is running."""
 
@@ -161,6 +178,23 @@ def create_app(
         # can take them all while the database hangs.
         return Health(status="ok")
 
+    def customer_of(api_key: str) -> str | None:
+        """Return the ID of the customer whose API key it is, or None otherwise.
+
+        A consistent read, so that a key works as soon as it is created, and one
+        that has just been revoked stops working just as soon.
+        """
+        customer = dynamodb.get_item(
+            TableName=CUSTOMERS_TABLE,
+            Key={"api_key_hash": {"S": secret_hash(api_key)}},
+            ConsistentRead=True,
+        ).get("Item", {})
+        # A revoked key counts as no key at all, so that every operation that
+        # takes an API key refuses it in the same way as an unknown one.
+        if customer.get("revoked", {}).get("BOOL", False):
+            return None
+        return customer.get("customer_id", {}).get("S")
+
     def authenticated_customer(
         api_key: Annotated[
             HTTPAuthorizationCredentials | None, Depends(api_key_header)
@@ -168,11 +202,7 @@ def create_app(
     ) -> str:
         """Return the ID of the customer whose API key came with the request."""
         if api_key is not None:
-            customer = dynamodb.get_item(
-                TableName=CUSTOMERS_TABLE,
-                Key={"api_key_hash": {"S": secret_hash(api_key.credentials)}},
-            ).get("Item", {})
-            customer_id = customer.get("customer_id", {}).get("S")
+            customer_id = customer_of(api_key.credentials)
             if customer_id is not None:
                 return customer_id
         raise unauthorized("Missing or invalid API key")
@@ -270,12 +300,8 @@ def create_app(
         )
         return RegisteredDevice(device_id=device_id, credential=credential)
 
-    @app.post("/devices/{device_id}/telemetry", status_code=202)
-    def send_telemetry(
-        device_id: Annotated[str, Depends(authenticated_device)],
-        message: TelemetryMessage,
-    ) -> None:
-        queued = QueuedTelemetry(device_id=device_id, message=message)
+    def queue_telemetry(queued: QueuedTelemetry) -> None:
+        """Put one message on the queue, and refuse what the queue refuses."""
         # SQS refuses a few Unicode characters, so send them escaped.
         body = queued.model_dump_json(ensure_ascii=True)
         try:
@@ -285,6 +311,26 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="Telemetry not accepted, send it again"
             ) from error
+
+    @app.post("/devices/{device_id}/telemetry", status_code=202)
+    def send_telemetry(
+        device_id: Annotated[str, Depends(authenticated_device)],
+        message: TelemetryMessage,
+    ) -> None:
+        queue_telemetry(QueuedTelemetry(device_id=device_id, message=message))
+
+    @app.post("/devices/{device_id}/telemetry/batch", status_code=202)
+    def send_telemetry_batch(
+        device_id: Annotated[str, Depends(authenticated_device)],
+        batch: TelemetryBatch,
+    ) -> None:
+        """Queue every message of a device that was offline, in one request.
+
+        Each message goes on the queue on its own, so that a batch is processed just
+        like the same messages sent one by one.
+        """
+        for message in batch.messages:
+            queue_telemetry(QueuedTelemetry(device_id=device_id, message=message))
 
     @app.post("/devices/{device_id}/commands", status_code=201)
     def send_command(
