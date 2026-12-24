@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, NoReturn
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -70,6 +70,12 @@ credential_header = HTTPBearer(
     scheme_name="Device credential",
     description="The credential a device was given at registration",
 )
+
+
+def not_found(error: Exception) -> NoReturn:
+    """Refuse a device the customer doesn't have like one that doesn't exist."""
+    # One refusal for both cases, so nobody can discover another's devices.
+    raise HTTPException(status_code=404, detail="Device not found") from error
 
 
 def unauthorized(detail: str) -> HTTPException:
@@ -242,12 +248,39 @@ def create_app(
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
         # "name" is a DynamoDB reserved word, so it goes into the expression by name.
-        dynamodb.update_item(
-            TableName=DEVICES_TABLE,
-            Key={"device_id": {"S": device_id}},
-            UpdateExpression="SET #name = :name",
-            ExpressionAttributeNames={"#name": "name"},
-            ExpressionAttributeValues={":name": {"S": name.name}},
-        )
+        try:
+            dynamodb.update_item(
+                TableName=DEVICES_TABLE,
+                Key={"device_id": {"S": device_id}},
+                UpdateExpression="SET #name = :name",
+                ExpressionAttributeNames={"#name": "name"},
+                # The device is still there, so that a removal that lands between the
+                # read and this write leaves it removed, not a nameless shell.
+                ConditionExpression="customer_id = :customer_id",
+                ExpressionAttributeValues={
+                    ":name": {"S": name.name},
+                    ":customer_id": {"S": customer_id},
+                },
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
+
+    @app.delete("/devices/{device_id}", status_code=204)
+    def remove_device(
+        device_id: DeviceId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> None:
+        """Remove the device, which takes its credential out of use with it."""
+        try:
+            dynamodb.delete_item(
+                TableName=DEVICES_TABLE,
+                Key={"device_id": {"S": device_id}},
+                # Only the customer's own device, so that another customer's, a missing
+                # one and one already removed all get the same refusal.
+                ConditionExpression="customer_id = :customer_id",
+                ExpressionAttributeValues={":customer_id": {"S": customer_id}},
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
 
     return app
