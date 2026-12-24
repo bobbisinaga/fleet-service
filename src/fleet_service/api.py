@@ -2,7 +2,8 @@
 
 import json
 import secrets
-from typing import TYPE_CHECKING, Annotated, NoReturn
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -18,7 +19,7 @@ from fleet_service.device_state import (
     device_state,
 )
 from fleet_service.secret_hash import secret_hash
-from fleet_service.setup import CUSTOMERS_TABLE, DEVICES_TABLE
+from fleet_service.setup import COMMANDS_TABLE, CUSTOMERS_TABLE, DEVICES_TABLE
 
 if TYPE_CHECKING:
     from types_boto3_dynamodb import DynamoDBClient
@@ -52,6 +53,30 @@ class DeviceName(BaseModel):
     """What a request to name a device carries, and the limits a name obeys."""
 
     name: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class CommandName(BaseModel):
+    """What a request to send a command carries, and the limits its name obeys."""
+
+    name: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class StoredCommand(BaseModel):
+    """A command the service has taken, and not given to the device yet."""
+
+    command_id: str
+    name: str
+    status: Literal["pending"]
+
+
+def sent_at() -> str:
+    """When a command was sent, to the microsecond, as the devices read them.
+
+    A device takes its commands in the order they were sent, so the time is stored
+    with enough of it to tell two commands apart. ISO 8601 in UTC keeps a later
+    command sorting after an earlier one.
+    """
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 # DynamoDB rejects keys over 2048 bytes, so stop them here.
@@ -201,6 +226,33 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="Telemetry not accepted, send it again"
             ) from error
+
+    @app.post("/devices/{device_id}/commands", status_code=201)
+    def send_command(
+        device_id: DeviceId,
+        command: CommandName,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> StoredCommand:
+        """Take the command in the body and keep it until the device takes it."""
+        device = stored_device(device_id)
+        # One refusal for both cases, so nobody can discover another's devices.
+        if device.get("customer_id", {}).get("S") != customer_id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        command_id = str(uuid4())
+        # The command is stored before it is answered, so that a device gets every
+        # command a `201` promised. A removal that lands between the read and this
+        # write can only leave a command behind, which the device never takes.
+        dynamodb.put_item(
+            TableName=COMMANDS_TABLE,
+            Item={
+                "device_id": {"S": device_id},
+                "command_id": {"S": command_id},
+                "name": {"S": command.name},
+                "status": {"S": "pending"},
+                "sent_at": {"S": sent_at()},
+            },
+        )
+        return StoredCommand(command_id=command_id, name=command.name, status="pending")
 
     @app.get("/devices", response_model_exclude_none=True)
     def list_devices(
