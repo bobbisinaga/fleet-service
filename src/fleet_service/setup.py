@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 CUSTOMERS_TABLE = "customers"
 DEVICES_TABLE = "devices"
 MESSAGES_TABLE = "messages"
+COMMANDS_TABLE = "commands"
 
 TELEMETRY_QUEUE = "telemetry"
 DEAD_LETTER_QUEUE = "telemetry-dead-letters"
@@ -39,6 +40,9 @@ def create_tables(dynamodb: "DynamoDBClient") -> None:
     # The messages already counted. The key includes the device, so that one device's
     # message IDs can't collide with another's.
     _create_table(dynamodb, MESSAGES_TABLE, "device_id", "message_id")
+    # The key includes the device, so that the commands of one device can be read on
+    # their own. They come back in no useful order: sort them by `sent_at`.
+    _create_table(dynamodb, COMMANDS_TABLE, "device_id", "command_id")
     dynamodb.update_time_to_live(
         TableName=MESSAGES_TABLE,
         TimeToLiveSpecification={"Enabled": True, "AttributeName": "expires_at"},
