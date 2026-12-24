@@ -221,3 +221,18 @@ def test_an_oversized_device_id_is_refused(fleet: Fleet) -> None:
     refused = give_a_name(fleet, owner, "x" * 3000, "Front door")
 
     assert refused.status_code == 422
+
+
+def test_a_name_survives_a_late_message(fleet: Fleet) -> None:
+    owner = fleet.new_customer()
+    device = Device(fleet.http, owner)
+    device.send(message("b", sequence_number=2, temperature=21.5))
+    fleet.deliver_telemetry()
+    give_a_name(fleet, owner, device.id, "Front door")
+
+    device.send(message("a", sequence_number=1, temperature=20.5))
+    fleet.deliver_telemetry()
+
+    state = fleet.http.get(f"/devices/{device.id}", headers=owner).json()
+    assert state["name"] == "Front door"
+    assert state["message_count"] == 2
