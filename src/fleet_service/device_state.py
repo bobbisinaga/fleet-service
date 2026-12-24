@@ -57,6 +57,7 @@ class QueuedTelemetry(BaseModel):
 class NeverReported(BaseModel):
     device_id: str
     has_reported: Literal[False] = False
+    name: str | None = None
 
 
 class Reported(BaseModel):
@@ -66,6 +67,7 @@ class Reported(BaseModel):
     sequence_number: int
     timestamp: AwareDatetime
     message_count: int
+    name: str | None = None
 
 
 DeviceState = Annotated[NeverReported | Reported, Field(discriminator="has_reported")]
@@ -75,8 +77,10 @@ def device_state(
     device_id: str, device: "dict[str, AttributeValueTypeDef]"
 ) -> NeverReported | Reported:
     """Return the state held in a device's stored item."""
+    # A device the customer hasn't named has no name, rather than an empty one.
+    name = device["name"].get("S") if "name" in device else None
     if "message_count" not in device:
-        return NeverReported(device_id=device_id)
+        return NeverReported(device_id=device_id, name=name)
     return Reported.model_validate(
         {
             "device_id": device_id,
@@ -84,6 +88,7 @@ def device_state(
             "sequence_number": device["sequence_number"].get("N"),
             "timestamp": device["reported_at"].get("S"),
             "message_count": device["message_count"].get("N"),
+            "name": name,
         }
     )
 
