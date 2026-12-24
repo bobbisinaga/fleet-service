@@ -2,15 +2,16 @@
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from conftest import Device, Fleet
 from httpx2 import Response
 from test_telemetry import message
 
-from fleet_service.setup import revoke_api_key
+from fleet_service.setup import CUSTOMERS_TABLE, revoke_api_key
 
 if TYPE_CHECKING:
     from types_boto3_dynamodb import DynamoDBClient
@@ -48,6 +49,9 @@ def test_a_revoked_api_key_is_refused_like_an_unknown_one(fleet: Fleet) -> None:
         lambda headers: fleet.http.put(
             f"/devices/{device_id}/name", headers=headers, json={"name": "Front door"}
         ),
+        lambda headers: fleet.http.post(
+            f"/devices/{device_id}/commands", headers=headers, json={"name": "restart"}
+        ),
         lambda headers: fleet.http.delete(f"/devices/{device_id}", headers=headers),
     ]
     for ask in asks:
@@ -58,6 +62,23 @@ def test_a_revoked_api_key_is_refused_like_an_unknown_one(fleet: Fleet) -> None:
         assert refused.content == equally_refused.content
         assert refused.headers == equally_refused.headers
         assert api_key not in refused.text
+
+
+def test_a_key_is_looked_up_with_a_consistent_read(fleet: Fleet) -> None:
+    """Otherwise DynamoDB may still find a revoked key valid. Moto never does."""
+    owner = fleet.new_customer()
+    consistent: list[object] = []
+
+    def note_the_read(params: dict[str, Any], **_: object) -> None:
+        consistent.append(params.get("ConsistentRead"))
+
+    database = fleet._dynamodb  # pyright: ignore[reportPrivateUsage]
+    database.meta.events.register(
+        "provide-client-params.dynamodb.GetItem", note_the_read
+    )
+
+    assert fleet.http.get("/devices", headers=owner).status_code == 200
+    assert consistent == [True]
 
 
 def test_the_keys_of_other_customers_still_work(fleet: Fleet) -> None:
@@ -118,6 +139,16 @@ def test_the_key_is_never_logged(
         revoke(fleet, "not-a-real-key")
 
     assert api_key not in caplog.text
+
+
+def test_a_failed_revocation_is_reported_without_the_key(fleet: Fleet) -> None:
+    api_key = key_of(fleet.new_customer())
+    operators_database().delete_table(TableName=CUSTOMERS_TABLE)
+
+    with pytest.raises(ClientError) as failure:
+        revoke(fleet, api_key)
+
+    assert api_key not in str(failure.getrepr(style="native"))
 
 
 def test_revoking_is_not_reachable_through_the_api(fleet: Fleet) -> None:
