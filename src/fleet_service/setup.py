@@ -100,3 +100,34 @@ def create_customer(dynamodb: "DynamoDBClient") -> str:
         },
     )
     return api_key
+
+
+def revoke_api_key(dynamodb: "DynamoDBClient", api_key: str) -> None:
+    """Revoke a customer's API key, which every operation then refuses.
+
+    Like `create_customer`, this is a task for an operator: it isn't reachable
+    through the API, because a customer must not be able to switch their own key
+    off. The customer's devices keep their own credentials, which this leaves
+    alone.
+
+    Revoking a key that isn't there, or one that is already revoked, does
+    nothing. The customer's record stays, so that the customer can be issued a
+    new key later.
+
+    Only the key's hash reaches the database, so neither this call nor anything
+    that goes wrong in it can name the key.
+    """
+    try:
+        dynamodb.update_item(
+            TableName=CUSTOMERS_TABLE,
+            Key={"api_key_hash": {"S": secret_hash(api_key)}},
+            UpdateExpression="SET revoked = :revoked",
+            # Only a key that was issued can be revoked, so that an unknown one
+            # isn't turned into a record of a revocation that never happened.
+            ConditionExpression=(
+                "attribute_exists(api_key_hash) AND attribute_not_exists(revoked)"
+            ),
+            ExpressionAttributeValues={":revoked": {"BOOL": True}},
+        )
+    except dynamodb.exceptions.ConditionalCheckFailedException:
+        pass  # Unknown, or already revoked: there is nothing to switch off.

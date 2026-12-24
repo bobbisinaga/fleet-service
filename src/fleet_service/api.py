@@ -107,6 +107,23 @@ def create_app(
     app = FastAPI(title="Fleet Service")
     app.exception_handler(RequestValidationError)(refuse_malformed)
 
+    def customer_of(api_key: str) -> str | None:
+        """Return the ID of the customer whose API key it is, or None otherwise.
+
+        A consistent read, so that a key works as soon as it is created, and one
+        that has just been revoked stops working just as soon.
+        """
+        customer = dynamodb.get_item(
+            TableName=CUSTOMERS_TABLE,
+            Key={"api_key_hash": {"S": secret_hash(api_key)}},
+            ConsistentRead=True,
+        ).get("Item", {})
+        # A revoked key counts as no key at all, so that every operation that
+        # takes an API key refuses it in the same way as an unknown one.
+        if customer.get("revoked", {}).get("BOOL", False):
+            return None
+        return customer.get("customer_id", {}).get("S")
+
     def authenticated_customer(
         api_key: Annotated[
             HTTPAuthorizationCredentials | None, Depends(api_key_header)
@@ -114,11 +131,7 @@ def create_app(
     ) -> str:
         """Return the ID of the customer whose API key came with the request."""
         if api_key is not None:
-            customer = dynamodb.get_item(
-                TableName=CUSTOMERS_TABLE,
-                Key={"api_key_hash": {"S": secret_hash(api_key.credentials)}},
-            ).get("Item", {})
-            customer_id = customer.get("customer_id", {}).get("S")
+            customer_id = customer_of(api_key.credentials)
             if customer_id is not None:
                 return customer_id
         raise unauthorized("Missing or invalid API key")
