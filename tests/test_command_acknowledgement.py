@@ -1,11 +1,12 @@
 """What `POST /devices/{device_id}/commands/{command_id}/acknowledgement` does."""
 
+from typing import Any
+
 import pytest
 from conftest import Device, Fleet
 from fastapi.testclient import TestClient
 from httpx2 import Response
-
-from fleet_service.setup import COMMANDS_TABLE
+from test_pending_commands import before_each
 
 
 def send_a_command(
@@ -33,15 +34,32 @@ def pending(fleet: Fleet, device: Device) -> list[dict[str, str]]:
     return answer.json()["commands"]
 
 
-def stored_status(fleet: Fleet, device_id: str, command_id: str) -> str | None:
-    """Return the status the table holds, as an operator can look up."""
+def stored_status(fleet: Fleet, device: Device, command_id: str) -> str | None:
+    """Return the status a command is stored with, which no answer shows yet.
+
+    Let the service list the device's commands without its filter, and look at what
+    the database gives it.
+    """
+    statuses: dict[str, str] = {}
+
+    def drop_the_filter(params: dict[str, Any], **_: object) -> None:
+        del params["FilterExpression"], params["ExpressionAttributeNames"]
+        params["ExpressionAttributeValues"] = {":device_id": {"S": device.id}}
+
+    def note_the_statuses(parsed: dict[str, Any], **_: object) -> None:
+        for item in parsed["Items"]:
+            statuses[item["command_id"]["S"]] = item["status"]["S"]
+
     database = fleet._dynamodb  # pyright: ignore[reportPrivateUsage]
-    item = database.get_item(
-        TableName=COMMANDS_TABLE,
-        Key={"device_id": {"S": device_id}, "command_id": {"S": command_id}},
-        ConsistentRead=True,
-    ).get("Item", {})
-    return item.get("status", {}).get("S")
+    events = database.meta.events
+    events.register("provide-client-params.dynamodb.Query", drop_the_filter)
+    events.register("after-call.dynamodb.Query", note_the_statuses)
+    try:
+        pending(fleet, device)
+    finally:
+        events.unregister("provide-client-params.dynamodb.Query", drop_the_filter)
+        events.unregister("after-call.dynamodb.Query", note_the_statuses)
+    return statuses.get(command_id)
 
 
 def test_a_device_acknowledges_a_command_and_no_longer_gets_it(fleet: Fleet) -> None:
@@ -55,7 +73,7 @@ def test_a_device_acknowledges_a_command_and_no_longer_gets_it(fleet: Fleet) -> 
     assert answered.status_code == 204
     assert answered.content == b""
     assert pending(fleet, device) == []
-    assert stored_status(fleet, device.id, command_id) == "acknowledged"
+    assert stored_status(fleet, device, command_id) == "acknowledged"
 
 
 def test_the_device_s_other_commands_stay_pending(fleet: Fleet) -> None:
@@ -67,7 +85,23 @@ def test_the_device_s_other_commands_stay_pending(fleet: Fleet) -> None:
     assert acknowledge(fleet, device.auth, device.id, command_id).status_code == 204
 
     assert pending(fleet, device) == [{"command_id": other_id, "name": "reboot"}]
-    assert stored_status(fleet, device.id, other_id) == "pending"
+    assert stored_status(fleet, device, other_id) == "pending"
+
+
+def test_a_pending_command_is_found_behind_acknowledged_ones(fleet: Fleet) -> None:
+    owner = fleet.new_customer()
+    device = Device(fleet.http, owner)
+    sent = [
+        send_a_command(fleet, owner, device.id, "restart").json()["command_id"]
+        for _ in range(3)
+    ]
+    # The table sorts by ID, so the first two pages have nothing left after the filter.
+    *acknowledged, waiting = sorted(sent)
+    for command_id in acknowledged:
+        acknowledge(fleet, device.auth, device.id, command_id)
+    before_each(fleet, "Query", lambda params: params.update(Limit=1))
+
+    assert [command["command_id"] for command in pending(fleet, device)] == [waiting]
 
 
 def test_acknowledging_again_answers_204_and_changes_nothing(fleet: Fleet) -> None:
@@ -80,17 +114,20 @@ def test_acknowledging_again_answers_204_and_changes_nothing(fleet: Fleet) -> No
 
     assert again.status_code == 204
     assert again.content == b""
-    assert stored_status(fleet, device.id, command_id) == "acknowledged"
+    assert stored_status(fleet, device, command_id) == "acknowledged"
     assert pending(fleet, device) == []
 
 
 def test_a_missing_command_is_refused_and_nothing_is_stored(fleet: Fleet) -> None:
     device = fleet.new_device()
+    # As long as an ID can be.
+    command_id = "x" * 64
 
-    refused = acknowledge(fleet, device.auth, device.id, "no-such-command")
+    refused = acknowledge(fleet, device.auth, device.id, command_id)
 
     assert refused.status_code == 404
-    assert stored_status(fleet, device.id, "no-such-command") is None
+    assert refused.json() == {"detail": "Command not found"}
+    assert stored_status(fleet, device, command_id) is None
 
 
 def test_another_device_s_command_is_refused_like_one_that_does_not_exist(
@@ -192,5 +229,5 @@ def test_204_only_comes_after_the_acknowledgement_is_stored(fleet: Fleet) -> Non
     )
 
     assert refused.status_code >= 500
-    assert stored_status(fleet, device.id, command_id) == "pending"
+    assert stored_status(fleet, device, command_id) == "pending"
     assert pending(fleet, device) != []

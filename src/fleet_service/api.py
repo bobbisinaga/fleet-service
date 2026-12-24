@@ -254,8 +254,8 @@ def create_app(
         query: QueryInputTypeDef = {
             "TableName": COMMANDS_TABLE,
             "KeyConditionExpression": "device_id = :device_id",
-            # A command the device has acknowledged has left its wait, so it is
-            # not waiting for it any more however many there are.
+            # Leave out acknowledged commands. DynamoDB filters after it has read a
+            # page, so a page can be empty with more to come.
             "FilterExpression": "#status = :pending",
             "ExpressionAttributeNames": {"#status": "status"},
             "ExpressionAttributeValues": {
@@ -394,12 +394,10 @@ def create_app(
         device_id: Annotated[str, Depends(authenticated_device)],
         command_id: CommandId,
     ) -> None:
-        """Record that the device has taken the command, which ends its wait.
+        """Record that the device has taken the command, so it doesn't get it again.
 
-        The key holds the device as well as the command, so a command of another
-        device is not there either, and both are refused in the same way. Writing
-        the same acknowledgement again sets the same status, so a device that
-        never heard the answer can safely ask again.
+        A missing command and another device's are both refused with `404`. A device
+        that never heard the answer can safely ask again.
         """
         try:
             dynamodb.update_item(
@@ -415,7 +413,7 @@ def create_app(
                 ExpressionAttributeValues={":acknowledged": {"S": "acknowledged"}},
             )
         except dynamodb.exceptions.ConditionalCheckFailedException as error:
-            not_found(error)
+            raise HTTPException(status_code=404, detail="Command not found") from error
 
     @app.get("/devices", response_model_exclude_none=True)
     def list_devices(
