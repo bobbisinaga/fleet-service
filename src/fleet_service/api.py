@@ -55,6 +55,12 @@ class DeviceName(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
 
 
+class Health(BaseModel):
+    """What the health check says while the service is running."""
+
+    status: Literal["ok"]
+
+
 class CommandName(BaseModel):
     """What a request to send a command carries, and the limits its name obeys."""
 
@@ -126,6 +132,17 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="Fleet Service")
     app.exception_handler(RequestValidationError)(refuse_malformed)
+
+    @app.get("/health")
+    async def health() -> Health:
+        """Say that the service is running.
+
+        Needs no secret and doesn't call the database or the queue. An answer says
+        nothing about whether they work.
+        """
+        # `async`, because the other operations share a limited number of threads, and
+        # can take them all while the database hangs.
+        return Health(status="ok")
 
     def authenticated_customer(
         api_key: Annotated[
