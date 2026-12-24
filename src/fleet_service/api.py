@@ -23,7 +23,11 @@ from fleet_service.setup import COMMANDS_TABLE, CUSTOMERS_TABLE, DEVICES_TABLE
 
 if TYPE_CHECKING:
     from types_boto3_dynamodb import DynamoDBClient
-    from types_boto3_dynamodb.type_defs import AttributeValueTypeDef, ScanInputTypeDef
+    from types_boto3_dynamodb.type_defs import (
+        AttributeValueTypeDef,
+        QueryInputTypeDef,
+        ScanInputTypeDef,
+    )
     from types_boto3_sqs import SQSClient
 
 
@@ -90,6 +94,19 @@ class StoredCommand(BaseModel):
     command_id: str
     name: str
     status: Literal["pending"]
+
+
+class PendingCommand(BaseModel):
+    """A command waiting for a device: what it is, and what to do."""
+
+    command_id: str
+    name: str
+
+
+class PendingCommands(BaseModel):
+    """Every command waiting for a device, oldest first."""
+
+    commands: list[PendingCommand]
 
 
 def sent_at() -> str:
@@ -223,6 +240,36 @@ def create_app(
                 return sorted(device_ids)
             scan["ExclusiveStartKey"] = after
 
+    def pending_commands(device_id: str) -> list[tuple[str, str, str]]:
+        """Return a device's pending commands as (sent at, ID, name).
+
+        The commands table is keyed by command ID, so the order they were sent in
+        is only in `sent_at`: sort on it. Reading page after page keeps the list
+        whole when the table answers in pages, and a consistent read keeps a
+        command on it as soon as the service has taken it.
+        """
+        query: QueryInputTypeDef = {
+            "TableName": COMMANDS_TABLE,
+            "KeyConditionExpression": "device_id = :device_id",
+            "ExpressionAttributeValues": {":device_id": {"S": device_id}},
+            "ConsistentRead": True,
+        }
+        commands: list[tuple[str, str, str]] = []
+        while True:
+            page = dynamodb.query(**query)
+            commands.extend(
+                (
+                    item.get("sent_at", {}).get("S", ""),
+                    item["command_id"].get("S", ""),
+                    item["name"].get("S", ""),
+                )
+                for item in page.get("Items", [])
+            )
+            after = page.get("LastEvaluatedKey")
+            if after is None:
+                return commands
+            query["ExclusiveStartKey"] = after
+
     def authenticated_device(
         device_id: DeviceId,
         credential: Annotated[
@@ -311,6 +358,24 @@ def create_app(
             },
         )
         return StoredCommand(command_id=command_id, name=command.name, status="pending")
+
+    @app.get("/devices/{device_id}/commands")
+    def read_pending_commands(
+        device_id: Annotated[str, Depends(authenticated_device)],
+    ) -> PendingCommands:
+        """Return every command the device has yet to take, oldest first.
+
+        Reading them leaves them pending, so a device that never heard the answer
+        can ask again and get the same commands.
+        """
+        # The order is (sent at, ID), so that commands sent in the same microsecond
+        # always come in the same one, whichever page the table put them on.
+        return PendingCommands(
+            commands=[
+                PendingCommand(command_id=command_id, name=name)
+                for _sent_at, command_id, name in sorted(pending_commands(device_id))
+            ]
+        )
 
     @app.get("/devices", response_model_exclude_none=True)
     def list_devices(

@@ -2,7 +2,7 @@
 
 A backend for generic connected devices: it takes in telemetry, keeps each device's current state and delivers commands.
 
-So far a customer can register a device, list the devices they have, read one's state, name one, remove one and send one a command, and a device can send telemetry. Every request except the health check needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
+So far a customer can register a device, list the devices they have, read one's state, name one, remove one and send one a command, and a device can send telemetry and read the commands waiting for it. Every request except the health check needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
 
 | Request | Secret | Result |
 |---|---|---|
@@ -12,7 +12,8 @@ So far a customer can register a device, list the devices they have, read one's 
 | `GET /devices/{device_id}` | API key | Returns the device's state, with its `name` when the customer has given it one. `has_reported` is `false` until its first telemetry is processed. |
 | `PUT /devices/{device_id}/name` | API key | Gives the device the name in the body, `{"name": "Front door"}`, and answers `204` with no body. A name is text of 1 to 64 characters, and naming it again replaces the name. |
 | `DELETE /devices/{device_id}` | API key | Removes the device and answers `204` with no body. The device leaves the list, reading its state is refused like that of a device that never existed, and its credential stops working. Telemetry still in the queue at the removal changes nothing. |
-| `POST /devices/{device_id}/commands` | API key | Stores the command in the body, `{"name": "restart"}`, and answers `201` with its ID and `status: "pending"`. Devices can't receive commands yet. A command name is text of 1 to 64 characters, and the ID is the service's own, so sending one again is a new command. |
+| `POST /devices/{device_id}/commands` | API key | Stores the command in the body, `{"name": "restart"}`, and answers `201` with its ID and `status: "pending"`. A command name is text of 1 to 64 characters, and the ID is the service's own, so sending one again is a new command. |
+| `GET /devices/{device_id}/commands` | Device credential | Returns the commands waiting for the device, oldest first: `{"commands": [{"command_id": "...", "name": "restart"}]}`. A device only ever sees its own. Reading them leaves them pending, so a device that never heard the answer can ask again and get the same commands. |
 | `POST /devices/{device_id}/telemetry` | Device credential | Queues a message and answers `202` once the queue has it. After a `5xx` answer, or none, the device can safely send the same message again, for up to 14 days. |
 | `POST /devices/{device_id}/telemetry/batch` | Device credential | Queues 1 to 10 messages, `{"messages": [ ... ]}`, each shaped like the single message, and answers `202` once the queue has taken every one. If the queue didn't take them all, it answers with the same error as for a single message and the device sends the whole batch again: some may already be queued, and each message still counts once. A batch with no message, more than 10, or a malformed one is refused with `422`, and none of it is queued. |
 
