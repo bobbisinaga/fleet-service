@@ -120,9 +120,12 @@ def apply_message(
                 "ADD message_count :one SET readings = :readings,"
                 " sequence_number = :sequence_number, reported_at = :reported_at"
             ),
+            # The device has to be there: a message that reaches a removed device
+            # leaves it removed instead of creating a partial one without an owner.
             "ConditionExpression": (
-                "attribute_not_exists(sequence_number)"
-                " OR sequence_number < :sequence_number"
+                "attribute_exists(customer_id)"
+                " AND (attribute_not_exists(sequence_number)"
+                " OR sequence_number < :sequence_number)"
             ),
             "ExpressionAttributeValues": {
                 ":one": {"N": "1"},
@@ -138,6 +141,8 @@ def apply_message(
             "Key": {"device_id": {"S": device_id}},
             "UpdateExpression": "ADD message_count :one",
             "ExpressionAttributeValues": {":one": {"N": "1"}},
+            # Same as above, so that a late message can't create a partial one either.
+            "ConditionExpression": "attribute_exists(customer_id)",
         }
     }
 
