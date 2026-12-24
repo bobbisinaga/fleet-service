@@ -114,13 +114,14 @@ def create_app(
     app.exception_handler(RequestValidationError)(refuse_malformed)
 
     @app.get("/health")
-    def health() -> Health:
+    async def health() -> Health:
         """Say that the service is running.
 
-        It needs no secret, and it reads nothing, so it answers whatever else is
-        happening: a load balancer or an operator can use it to tell the service
-        itself is up from the database or the queue being down.
+        Needs no secret and doesn't call the database or the queue. An answer says
+        nothing about whether they work.
         """
+        # `async`, because the other operations share a limited number of threads, and
+        # can take them all while the database hangs.
         return Health(status="ok")
 
     def authenticated_customer(
