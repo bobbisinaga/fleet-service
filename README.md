@@ -2,7 +2,12 @@
 
 A backend for generic connected devices: it takes in telemetry, keeps each device's current state and delivers commands.
 
-So far a customer can register a device, list the devices they have, read one's state, name one, remove one and send one a command, and a device can send telemetry, read the commands waiting for it and acknowledge one it has taken. Every request except the health check needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
+So far:
+
+- **A customer** can register a device, list the devices they have, read one's state, name one, remove one and send one a command.
+- **A device** can send telemetry, read the commands waiting for it and acknowledge one it has taken.
+
+Every request except the health check needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
 
 | Request | Secret | Result |
 |---|---|---|
