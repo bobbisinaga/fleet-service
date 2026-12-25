@@ -67,7 +67,8 @@ def test_replacing_a_credential_answers_with_a_new_one(fleet: Fleet) -> None:
     new = answer.json()["credential"]
     assert answer.json() == {"device_id": device.id, "credential": new}
     assert new != old
-    assert len(new) >= 32
+    # As hard to guess as the first one.
+    assert len(new) >= len(old)
 
 
 def test_the_device_sends_with_the_new_credential_only(fleet: Fleet) -> None:
@@ -142,6 +143,20 @@ def test_replacing_a_credential_leaves_the_device_s_state_alone(fleet: Fleet) ->
         "message_count": 1,
         "name": "Front door",
     }
+
+
+def test_telemetry_accepted_before_the_replacement_is_still_processed(
+    fleet: Fleet,
+) -> None:
+    owner = fleet.new_customer()
+    device = Device(fleet.http, owner)
+    device.send(message("a", sequence_number=1, temperature=20.5))
+
+    answer = replace_credential(fleet, owner, device.id)
+
+    assert answer.status_code == 201, answer.text
+    assert fleet.deliver_telemetry() == [1]
+    assert device.state()["message_count"] == 1
 
 
 def test_telemetry_sent_after_the_replacement_is_processed(fleet: Fleet) -> None:
