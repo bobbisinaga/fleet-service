@@ -478,6 +478,41 @@ def create_app(
         except dynamodb.exceptions.ConditionalCheckFailedException as error:
             not_found(error)
 
+    @app.post("/devices/{device_id}/credential", status_code=201)
+    def replace_credential(
+        device_id: DeviceId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> RegisteredDevice:
+        """Give the device a new credential, and return the new one.
+
+        The old one stops working at once, so a device that goes on sending with
+        it is refused like one with an invalid credential.
+        """
+        device = stored_device(device_id)
+        # One refusal for both cases, so nobody can discover another's devices.
+        if device.get("customer_id", {}).get("S") != customer_id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        credential = secrets.token_urlsafe(32)
+        try:
+            dynamodb.update_item(
+                TableName=DEVICES_TABLE,
+                Key={"device_id": {"S": device_id}},
+                UpdateExpression="SET credential_hash = :hash",
+                # The device is still there, so that a removal that lands between
+                # the read and this write leaves it removed, not a record with
+                # nothing but a hash.
+                ConditionExpression="customer_id = :customer_id",
+                ExpressionAttributeValues={
+                    ":hash": {"S": secret_hash(credential)},
+                    ":customer_id": {"S": customer_id},
+                },
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
+        # The new credential is stored before it is answered, so that a `201`
+        # never takes the old one out of use without a replacement behind it.
+        return RegisteredDevice(device_id=device_id, credential=credential)
+
     @app.delete("/devices/{device_id}", status_code=204)
     def remove_device(
         device_id: DeviceId,
