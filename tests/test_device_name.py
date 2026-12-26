@@ -236,3 +236,13 @@ def test_a_name_survives_a_late_message(fleet: Fleet) -> None:
     state = fleet.http.get(f"/devices/{device.id}", headers=owner).json()
     assert state["name"] == "Front door"
     assert state["message_count"] == 2
+
+
+def test_a_customer_reads_only_the_name(fleet: Fleet) -> None:
+    owner = fleet.new_customer()
+    device = Device(fleet.http, owner)
+    give_a_name(fleet, owner, device.id, "Front door")
+
+    answer = fleet.http.get(f"/devices/{device.id}/name", headers=owner)
+
+    assert answer.json() == {"name": "Front door"}

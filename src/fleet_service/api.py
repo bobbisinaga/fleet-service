@@ -516,6 +516,17 @@ def create_app(
         except dynamodb.exceptions.ConditionalCheckFailedException as error:
             not_found(error)
 
+    @app.get("/devices/{device_id}/name")
+    def read_device_name(
+        device_id: DeviceId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> DeviceName:
+        """Return only the device's name, for a customer who needs nothing else."""
+        name = stored_device(device_id).get("name", {}).get("S")
+        if name is None:
+            raise HTTPException(status_code=404, detail="Device has no name")
+        return DeviceName(name=name)
+
     @app.post("/devices/{device_id}/credential", status_code=201)
     def replace_credential(
         device_id: DeviceId,
