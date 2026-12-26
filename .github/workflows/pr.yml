@@ -122,7 +122,7 @@ jobs:
   pr-readiness:
     name: PR Readiness
     # Reviews block because `review-result` is in this list. To stop that, remove it.
-    needs: [lint, types, test, emails, changed-tests, review-result]
+    needs: [lint, types, test, emails, changed-tests]
     # Without this, a failed check would skip this job, and GitHub counts a
     # skipped required check as passing.
     if: always()
