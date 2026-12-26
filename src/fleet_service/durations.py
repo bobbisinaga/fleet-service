@@ -11,4 +11,4 @@ def describe_seconds(seconds: int) -> str:
         count, seconds = divmod(seconds, size)
         if count:
             parts.append(f"{count} {name}")
-    return " ".join(parts) if parts else "0 min"
+    return " ".join(parts) if parts else "0 s"
