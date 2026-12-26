@@ -95,9 +95,31 @@ jobs:
         env:
           LABEL_EVENTS: ${{ runner.temp }}/label-events.jsonl
 
+  # Waits for the Review, which review.yml runs.
+  review-result:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # The wait itself ends after 25
+    permissions:
+      contents: read
+      pull-requests: read # Who applied the label
+      statuses: read # The Review's result
+    outputs:
+      reason: ${{ steps.result.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: result
+        run: python3 gates/review_result.py --commit "$COMMIT" --pr "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+
   pr-readiness:
     name: PR Readiness
-    needs: [lint, types, test, emails, changed-tests]
+    # Reviews block because `review-result` is in this list. To stop that, remove it.
+    needs: [lint, types, test, emails, changed-tests, review-result]
     # Without this, a failed check would skip this job, and GitHub counts a
     # skipped required check as passing.
     if: always()

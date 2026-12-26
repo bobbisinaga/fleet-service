@@ -16,6 +16,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from labels import applied_by_owner
+
 LABEL = "test-change-approved"
 
 # Names that pytest itself looks for, and `*`, which can define any name.
@@ -208,23 +210,10 @@ def needing_approval() -> Iterator[str]:
 def approved(label_events: Path) -> bool:
     """Whether the label is on the PR now and the repo's owner put it there.
 
-    The PR's list of labels doesn't say who applied them, so this reads its history:
-    GitHub's issue events, one JSON object per line.
+    The file has GitHub's issue events, one JSON object per line.
     """
     events = [json.loads(line) for line in label_events.read_text().split("\n") if line]
-    about_label = [
-        event
-        for event in events
-        if event["event"] in ("labeled", "unlabeled")
-        and event["label"]["name"] == LABEL
-    ]
-    if not about_label:
-        return False
-    # GitHub doesn't document the order of the list. IDs only go up.
-    last = max(about_label, key=lambda event: event["id"])
-    if last["event"] != "labeled" or last["actor"] is None:  # None: account deleted.
-        return False
-    return bool(last["actor"]["login"] == os.environ["GITHUB_REPOSITORY_OWNER"])
+    return applied_by_owner(events, LABEL) is not None
 
 
 def main() -> int:
