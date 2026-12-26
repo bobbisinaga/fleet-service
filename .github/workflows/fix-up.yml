@@ -240,3 +240,37 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LANGFUSE_PROJECT_ID: ${{ secrets.LANGFUSE_PROJECT_ID }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+
+  # TEMPORARY, for the staged PRs of the Software Factory's Stage 4. Opens a red PR of the
+  # owner again as the App, from the branch a factory PR has. The next PR removes this job.
+  stage:
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.actor.login == github.repository_owner
+      && startsWith(github.event.workflow_run.head_branch, 'staged/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: publish
+      deployment: false
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - run: |
+          issue="${STAGED#staged/}"
+          branch="factory/issue-$issue"
+          gh api "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$COMMIT" --silent
+          gh api "repos/$REPO/pulls" -f base=main -f head="$branch" \
+            -f title="Live check: a staged red factory PR" -f body="Closes #$issue" --silent
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGED: ${{ github.event.workflow_run.head_branch }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
