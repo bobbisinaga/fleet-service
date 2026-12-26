@@ -1,9 +1,9 @@
 name: Fix-up
 
 # Starts the Software Factory on a factory PR whose checks failed, or on which the owner
-# commented `/fix-up <request>`. All decisions are made by the
-# factory's two commands, `fix-up` and `publish-fix-up`. This file only gives each one what it
-# needs. GitHub takes it from `main`, so a PR can't change it.
+# commented `/fix-up <request>`. All decisions are made by the factory's three commands,
+# `reserve-fix-up`, `fix-up` and `publish-fix-up`. This file only gives each one what it needs.
+# GitHub takes it from `main`, so a PR can't change it.
 on:
   workflow_run:
     workflows: [PR]
@@ -19,7 +19,9 @@ concurrency:
   queue: max
 
 jobs:
-  agent:
+  # Records the round on the PR before it can cost anything. This job can write there, but has
+  # no model key.
+  reserve:
     # Only saves starting a machine for nothing. The command decides, and checks this too.
     if: >-
       (github.event_name == 'workflow_run'
@@ -30,6 +32,47 @@ jobs:
       && github.event.issue.pull_request
       && github.event.comment.user.login == github.repository_owner
       && startsWith(github.event.comment.body, '/fix-up'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: publish
+      deployment: false
+    permissions: {}
+    outputs:
+      reserved: ${{ steps.reserve.outputs.reserved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/software-factory
+          ref: main
+          path: software-factory
+          ssh-key: ${{ secrets.FACTORY_READ_KEY }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+          enable-cache: false # Anyone could read it, and the factory is private
+      - run: uv sync --project software-factory --locked --no-dev
+      # Reads the PR and writes one comment. It can't push.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+      - id: reserve
+        run: >-
+          uv run --project software-factory --no-sync reserve-fix-up
+          --event "$GITHUB_EVENT_PATH" --output "$GITHUB_OUTPUT"
+          --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+
+  agent:
+    needs: reserve
+    if: needs.reserve.outputs.reserved == 'true'
     runs-on: ubuntu-24.04
     # The Fix-up's own limit is 20 minutes. The rest is for building its container.
     timeout-minutes: 40
@@ -70,6 +113,7 @@ jobs:
       - run: >-
           uv run --project software-factory --no-sync fix-up
           --event "$GITHUB_EVENT_PATH" --repo fleet-service --result fix-up.json
+          --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -138,5 +182,6 @@ jobs:
       - run: >-
           uv run --project software-factory --no-sync publish-fix-up
           --event "$GITHUB_EVENT_PATH" --repo fleet-service --result fix-up.json
+          --run-id "$GITHUB_RUN_ID"
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
