@@ -110,10 +110,13 @@ jobs:
         with:
           persist-credentials: false
       - id: result
-        run: python3 gates/review_result.py --commit "$COMMIT" --pr "$PR"
+        run: >-
+          python3 gates/review_result.py
+          --commit "$COMMIT" --pr "$PR" --opened "$OPENED"
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ github.event.pull_request.head.sha }}
+          OPENED: ${{ github.event.pull_request.created_at }}
           PR: ${{ github.event.pull_request.number }}
 
   pr-readiness:

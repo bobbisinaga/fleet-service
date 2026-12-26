@@ -59,6 +59,7 @@ def gate(tmp_path: Path) -> Gate:
             "GITHUB_OUTPUT": str(tmp_path / "output"),
         }
         arguments = ["--commit", COMMIT, "--pr", "7", "--pause", "0.01"]
+        arguments += ["--opened", at(1)]
         arguments += ["--wait", str(wait)]
         return subprocess.run(  # noqa: S603 - runs our own script
             [sys.executable, COMMAND, *arguments],
@@ -214,3 +215,32 @@ def test_after_a_new_push_the_label_must_be_applied_again(gate: Gate) -> None:
 
     assert gate([BLOCKED], events=[on_the_older_commit]).returncode == 1
     assert gate([BLOCKED], events=again).returncode == 0
+
+
+@pytest.mark.parametrize("event", ["reopened", "head_ref_force_pushed"])
+def test_a_result_from_before_the_commit_came_back_does_not_count(
+    gate: Gate, event: str
+) -> None:
+    """GitHub starts a new Review then, and the old result may be about to change."""
+    came_back: Item = {"id": 11, "event": event, "created_at": at(11)}
+    labelled = [label("labeled", 12), came_back]
+
+    old = gate([status("passed")], events=[came_back])
+    old_with_label = gate([BLOCKED], events=labelled)
+    new = gate(
+        [status("passed")],
+        [status("passed"), status("blocked: 1 Blocking Finding", 13)],
+        events=labelled,
+        wait=60,
+    )
+
+    assert "is missing" in old.stdout
+    assert "is missing" in old_with_label.stdout
+    assert "found a problem" in new.stdout
+
+
+def test_a_pr_does_not_inherit_a_result_from_before_it_was_opened(gate: Gate) -> None:
+    result = gate([status("passed", 0)])
+
+    assert result.returncode == 1
+    assert "is missing" in result.stdout

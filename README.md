@@ -92,7 +92,7 @@ A PR runs its own copy of the workflow, the gate and the checks' settings, so it
 
 The Software Factory also reviews every PR by the owner or the factory: a model reads the change without running it, and its findings appear in one comment. A new push starts a new Review. The result is the commit status `Review`: passed, blocked, failed or not reviewed.
 
-PR Readiness waits up to 25 minutes for the result on the PR's latest commit, and is red unless the Review passed. Its message says whether the Review found a problem, failed, didn't happen or is missing.
+PR Readiness waits up to 25 minutes for the result on the PR's latest commit, and is red unless the Review passed. Its message says whether the Review found a problem, failed, didn't happen or is missing. After a PR is reopened or force-pushed, only a new result counts. The owner can also set the result by running the factory's `review` command by hand.
 
 ### Overruling a Review
 
@@ -103,7 +103,7 @@ The owner applies the label `review-overruled` and gives the reason in a comment
 PR Readiness doesn't notice a new result by itself, so this takes two steps. Both also work with the "Re-run" buttons on GitHub.
 
 1. `gh run rerun <ID of the Review run>`, and wait until it is done.
-2. `gh run rerun <ID of the PR run> --failed`
+2. `gh run rerun <ID of the PR run> --failed`. If that run was green, leave out `--failed`.
 
 ### Turning blocking off
 

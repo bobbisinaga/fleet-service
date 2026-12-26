@@ -27,7 +27,12 @@ REASONS = {
     f"{OVERRULE}",
     "not reviewed": f"the PR was not reviewed, see the comment. {OVERRULE}",
 }
-MISSING = f"the Review's result is missing, and no label replaces it. {RUN_AGAIN}"
+MISSING = (
+    f"the Review's result is missing, and no label replaces it. {RUN_AGAIN} "
+    "If the PR is by someone else, the owner must first close and reopen it."
+)
+# Events after which GitHub starts a new Review, maybe of a commit that has a result.
+COMES_BACK = ("reopened", "head_ref_force_pushed")
 
 
 def github(path: str) -> list[dict[str, Any]]:
@@ -40,8 +45,20 @@ def github(path: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in output.split("\n") if line]
 
 
-def find_result(repo: str, commit: str) -> dict[str, Any] | None:
-    """The commit's newest Review status, by the workflow or by the owner."""
+def time_of(item: dict[str, Any]) -> datetime:
+    return datetime.fromisoformat(item["created_at"])
+
+
+def find_result(
+    repo: str, commit: str, opened: datetime, events: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The commit's newest Review status, by the workflow or by the owner.
+
+    One from before the commit last came to this PR doesn't count: a new Review is on
+    its way, and a label from in between was about another commit.
+    """
+    came = [time_of(event) for event in events if event["event"] in COMES_BACK]
+    since = max([opened, *came])
     trusted = ("github-actions[bot]", os.environ["GITHUB_REPOSITORY_OWNER"])
     results = [
         status
@@ -49,34 +66,17 @@ def find_result(repo: str, commit: str) -> dict[str, Any] | None:
         if status["context"] == CONTEXT
         and status["creator"] is not None  # None: account deleted.
         and status["creator"]["login"] in trusted
+        and time_of(status) > since
     ]
     return max(results, key=lambda status: status["id"], default=None)
 
 
-def wait_for_result(
-    repo: str, commit: str, wait: float, pause: float
-) -> dict[str, Any] | None:
-    deadline = time.monotonic() + wait
-    while True:
-        try:
-            if result := find_result(repo, commit):
-                return result
-        except subprocess.CalledProcessError:
-            pass  # `gh` printed why. One failed request shouldn't end the wait.
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(pause)
-
-
-def overruled(repo: str, pr: int, result: dict[str, Any]) -> bool:
+def overruled(result: dict[str, Any], events: list[dict[str, Any]]) -> bool:
     """Whether the owner's label came after the result, so that it is about this one."""
-    label = applied_by_owner(github(f"repos/{repo}/issues/{pr}/events"), LABEL)
+    label = applied_by_owner(events, LABEL)
     if label is None:
         return False
-    applied, given = (
-        datetime.fromisoformat(item["created_at"]) for item in (label, result)
-    )
-    if applied > given:
+    if time_of(label) > time_of(result):
         return True
     print(f"{LABEL} is older than this result. Remove it and apply it again.")
     return False
@@ -86,19 +86,32 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True, help="the PR's latest commit")
     parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument("--opened", type=datetime.fromisoformat, required=True)
     # Longer than the 20 minutes after which GitHub stops a Review.
     parser.add_argument("--wait", type=float, default=25 * 60, help="in seconds")
-    parser.add_argument("--pause", type=float, default=10, help="in seconds")
+    parser.add_argument("--pause", type=float, default=15, help="in seconds")
     args = parser.parse_args()
     repo = os.environ["GITHUB_REPOSITORY"]
 
-    result = wait_for_result(repo, args.commit, args.wait, args.pause)
+    deadline = time.monotonic() + args.wait
+    events: list[dict[str, Any]] = []
+    result = None
+    while True:
+        try:
+            events = github(f"repos/{repo}/issues/{args.pr}/events")
+            result = find_result(repo, args.commit, args.opened, events)
+        except subprocess.CalledProcessError:
+            pass  # `gh` printed why. One failed request shouldn't end the wait.
+        if result or time.monotonic() >= deadline:
+            break
+        time.sleep(args.pause)
+
     if result is None:
         reason = MISSING
     elif result["state"] == "success":
         print("Review: passed")
         return 0
-    elif overruled(repo, args.pr, result):
+    elif overruled(result, events):
         print("Review: overruled by the repo's owner")
         return 0
     else:
