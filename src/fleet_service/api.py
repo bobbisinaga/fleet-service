@@ -10,7 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from fleet_service.device_state import (
     DeviceState,
@@ -53,10 +53,38 @@ class DeviceList(BaseModel):
     next_after: str | None = None
 
 
+# A name: text of 1 to 64 characters, the same limits in every request that carries
+# one, so that a device can be named when it is registered or afterwards.
+DeviceNameField = Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class DeviceName(BaseModel):
     """What a request to name a device carries, and the limits a name obeys."""
 
-    name: Annotated[str, Field(min_length=1, max_length=64)]
+    name: DeviceNameField
+
+
+def refuse_a_null_name(value: object) -> object:
+    """Refuse `null`, which isn't a name rather than none.
+
+    A request carries no name by leaving the field out, so `null` can only be a
+    mistake, and it gets the same refusal as any other name that isn't text.
+    """
+    if value is None:
+        raise ValueError("Must be text of 1 to 64 characters")
+    return value
+
+
+class OptionalDeviceName(BaseModel):
+    """What a request to register a device may carry: no name, or one.
+
+    A body that isn't there, or that carries no name, `{}` included, registers a
+    device the customer hasn't named yet. A name obeys the same limits as in a
+    request to name the device afterwards, and one that breaks them registers
+    nothing at all.
+    """
+
+    name: Annotated[DeviceNameField | None, BeforeValidator(refuse_a_null_name)] = None
 
 
 # The most messages one request can take, which bounds how long it runs.
@@ -301,17 +329,25 @@ def create_app(
     @app.post("/devices", status_code=201)
     def register_device(
         customer_id: Annotated[str, Depends(authenticated_customer)],
+        name: OptionalDeviceName | None = None,
     ) -> RegisteredDevice:
+        """Register a device, with the name the body carries if it carries one.
+
+        The answer holds only the ID and the credential, as it does for a device
+        that is registered without a name.
+        """
         device_id = str(uuid4())
         credential = secrets.token_urlsafe(32)
-        dynamodb.put_item(
-            TableName=DEVICES_TABLE,
-            Item={
-                "device_id": {"S": device_id},
-                "customer_id": {"S": customer_id},
-                "credential_hash": {"S": secret_hash(credential)},
-            },
-        )
+        item: dict[str, AttributeValueTypeDef] = {
+            "device_id": {"S": device_id},
+            "customer_id": {"S": customer_id},
+            "credential_hash": {"S": secret_hash(credential)},
+        }
+        if name is not None and name.name is not None:
+            # The name is stored in the same write as the device, so that a device
+            # on the list has the name the customer gave it, or none at all.
+            item["name"] = {"S": name.name}
+        dynamodb.put_item(TableName=DEVICES_TABLE, Item=item)
         return RegisteredDevice(device_id=device_id, credential=credential)
 
     def queue_telemetry(queued: QueuedTelemetry) -> None:
