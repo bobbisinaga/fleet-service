@@ -78,7 +78,7 @@ Every PR runs the same checks as `make check` and waits for its [Review](#review
 
 A PR that changes, deletes, renames or skips an existing test is red until the owner of this repo applies the label `test-change-approved`. The same goes for the helpers, fixtures and data in `tests/`. New tests need nothing. Only the owner's own label counts, and applying or removing it updates the verdict without a new commit.
 
-**The label isn't tied to a commit.** Once applied, it also approves every later change to the tests in that PR. That is acceptable only while the owner reads and merges every PR. It must change before Stage 4 of the factory that writes PRs here, when agents start adding commits to a PR that is already open.
+**Every push cancels the approval.** The label counts only if the owner applied it after the PR's latest push, so it never approves tests that the owner hasn't had the chance to see. After a new push, including a merge of `main`, the owner must remove the label and apply it again. Reload the PR before applying it: a push that arrived while the page was open may not be on it, and the label would approve that push too. The time of the push comes from GitHub, not from the commit, whose date anyone can set. If GitHub doesn't give that time, the check is red.
 
 The check compares code without running it, so it can miss an indirect way to switch a test off, such as a setting in `pyproject.toml`, a new `pytest.ini` or a new module that replaces an installed one.
 

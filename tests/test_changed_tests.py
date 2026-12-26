@@ -32,6 +32,10 @@ def test_buy_too_cheap(till):
 """
 
 
+# One entry of GitHub's list of pushes to a branch, reduced to what matters here.
+PUSH: dict[str, object] = {"after": None}  # The commit doesn't matter.
+
+
 class PullRequest:
     """A repo whose `main` has tests, with a branch that changes them."""
 
@@ -44,8 +48,21 @@ class PullRequest:
         self.commit()
         self._git("update-ref", "refs/remotes/origin/main", "HEAD")
 
-    def _git(self, *arguments: str) -> None:
-        subprocess.run(["git", *arguments], cwd=self._path, check=True)  # noqa: S603, S607 - fixed arguments
+    def _git(self, *arguments: str) -> str:
+        return subprocess.run(  # noqa: S603 - fixed arguments
+            ["git", *arguments],  # noqa: S607
+            cwd=self._path,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        ).stdout
+
+    def _save(self, name: str, entries: list[dict[str, object]]) -> str:
+        file = self._path / name
+        file.write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries[::-1])
+        )
+        return str(file)
 
     def write(self, name: str, content: str) -> None:
         file = self._path / name
@@ -72,25 +89,38 @@ class PullRequest:
         )
 
     def check(
-        self, label_events: list[dict[str, object]] | None = None
+        self,
+        history: list[dict[str, object]] | None = None,
+        *,
+        pushes_known: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         """Commit, then run the command as the workflow does.
 
-        Label events are given oldest first, but written newest first, because
-        GitHub promises no order.
-        Without label events, it runs as it does on a developer's machine.
+        The history has label events and pushes, one minute apart and oldest first.
+        They are written newest first, because GitHub promises no order. It starts
+        with a push, and the last push is the one that brought the PR's latest commit.
+        Without a history, it runs as it does on a developer's machine.
         """
         self.commit()
-        env = {k: v for k, v in os.environ.items() if k != "LABEL_EVENTS"}
-        if label_events is not None:
-            events = self._path / "events.jsonl"
-            numbered = [{"id": i} | event for i, event in enumerate(label_events)]
-            events.write_text(
-                "".join(
-                    json.dumps(e, ensure_ascii=False) + "\n" for e in numbered[::-1]
-                )
-            )
-            env |= {"LABEL_EVENTS": str(events), "GITHUB_REPOSITORY_OWNER": "owner"}
+        env = {
+            k: v for k, v in os.environ.items() if k not in ("LABEL_EVENTS", "PUSHES")
+        }
+        if history is not None:
+            label_events: list[dict[str, object]] = []
+            pushes: list[dict[str, object]] = []
+            for i, event in enumerate([PUSH, *history]):
+                time = f"2026-01-01T00:{i:02}:00Z"
+                if "after" in event:
+                    pushes.append({"id": i, "timestamp": time} | event)
+                else:
+                    label_events.append({"id": i, "created_at": time} | event)
+            if pushes[-1]["after"] is None:
+                pushes[-1]["after"] = self._git("rev-parse", "HEAD").strip()
+            env |= {
+                "LABEL_EVENTS": self._save("events.jsonl", label_events),
+                "PUSHES": self._save("pushes.jsonl", pushes if pushes_known else []),
+                "GITHUB_REPOSITORY_OWNER": "owner",
+            }
         return subprocess.run(  # noqa: S603 - runs our own script
             [sys.executable, COMMAND],
             cwd=self._path,
@@ -132,7 +162,7 @@ def test_changing_an_existing_test_needs_approval(
 ) -> None:
     pr.replace(old, new)
 
-    result = pr.check(label_events=[])
+    result = pr.check(history=[])
 
     assert result.returncode == 1
     assert f"tests/test_shop.py::{name}:" in result.stdout
@@ -194,7 +224,7 @@ def test_skipping_an_existing_test_needs_approval(
 ) -> None:
     pr.replace(old, new)
 
-    assert pr.check(label_events=[]).returncode == 1
+    assert pr.check(history=[]).returncode == 1
 
 
 @pytest.mark.parametrize(
@@ -219,7 +249,7 @@ def test_replacing_what_an_existing_test_uses_needs_approval(
 ) -> None:
     pr.write("tests/test_shop.py", EXISTING + "\n\n" + added)
 
-    assert pr.check(label_events=[]).returncode == 1
+    assert pr.check(history=[]).returncode == 1
 
 
 def test_replacing_a_fixture_for_one_class_needs_approval(pr: PullRequest) -> None:
@@ -229,14 +259,14 @@ def test_replacing_a_fixture_for_one_class_needs_approval(pr: PullRequest) -> No
         "    def test_refund",
     )
 
-    assert pr.check(label_events=[]).returncode == 1
+    assert pr.check(history=[]).returncode == 1
 
 
 def test_moving_or_deleting_a_test_file_needs_approval(pr: PullRequest) -> None:
     pr.move("tests/test_shop.py", "tests/shop.py")
     pr.delete("tests/prices.json")
 
-    result = pr.check(label_events=[])
+    result = pr.check(history=[])
 
     assert result.returncode == 1
     assert "tests/test_shop.py: " in result.stdout
@@ -276,7 +306,7 @@ def test_other_files_that_affect_existing_tests_need_approval(
 ) -> None:
     pr.write(name, content)
 
-    result = pr.check(label_events=[])
+    result = pr.check(history=[])
 
     assert result.returncode == 1
     assert name in result.stdout
@@ -304,7 +334,7 @@ def test_new_tests_need_no_approval(pr: PullRequest) -> None:
         '"""Helpers."""\n\nimport pytest\n\n\ndef helper():\n    pass\n',
     )
 
-    result = pr.check(label_events=[])
+    result = pr.check(history=[])
 
     assert result.returncode == 0, result.stdout
 
@@ -312,7 +342,7 @@ def test_new_tests_need_no_approval(pr: PullRequest) -> None:
 def test_changes_outside_the_tests_need_no_approval(pr: PullRequest) -> None:
     pr.write("src/shop.py", "def buy(): return 0\n")
 
-    assert pr.check(label_events=[]).returncode == 0
+    assert pr.check(history=[]).returncode == 0
 
 
 def label_event(
@@ -329,19 +359,30 @@ RENAMED_BY_A_DELETED_ACCOUNT: dict[str, object] = {
 }
 
 
+MISSING = "is missing"
+STALE = "is older than the latest push"
+
+
 @pytest.mark.parametrize(
-    ("events", "approved"),
+    ("history", "problem"),
     [
-        pytest.param([label_event("labeled", "owner")], True, id="owner"),
-        pytest.param([label_event("labeled", "stranger")], False, id="someone else"),
-        pytest.param([label_event("labeled", "app[bot]")], False, id="the factory"),
-        pytest.param(
-            [label_event("labeled", "owner", "bug")], False, id="another label"
-        ),
+        pytest.param([], MISSING, id="never applied"),
+        pytest.param([label_event("labeled", "owner", "bug")], MISSING, id="other"),
         pytest.param(
             [label_event("labeled", "owner"), label_event("unlabeled", "owner")],
-            False,
+            MISSING,
             id="removed",
+        ),
+        pytest.param(
+            [label_event("labeled", "stranger")], "applied by stranger", id="stranger"
+        ),
+        pytest.param(
+            [label_event("labeled", "app[bot]")], "applied by app[bot]", id="factory"
+        ),
+        pytest.param(
+            [label_event("labeled", "owner") | {"actor": None}],
+            "applied by a deleted account",
+            id="deleted account",
         ),
         pytest.param(
             [
@@ -349,8 +390,61 @@ RENAMED_BY_A_DELETED_ACCOUNT: dict[str, object] = {
                 label_event("unlabeled", "stranger"),
                 label_event("labeled", "stranger"),
             ],
-            False,
+            "applied by stranger",
             id="applied again by someone else",
+        ),
+        pytest.param([label_event("labeled", "owner"), PUSH], STALE, id="new push"),
+        pytest.param(
+            [
+                PUSH,
+                # The second in which the harness puts that push.
+                label_event("labeled", "owner")
+                | {"created_at": "2026-01-01T00:01:00Z"},
+            ],
+            STALE,
+            id="same second as the push",
+        ),
+        pytest.param(
+            [
+                label_event("labeled", "owner"),
+                label_event("unlabeled", "owner"),
+                PUSH,
+            ],
+            MISSING,
+            id="removed before a push",
+        ),
+        pytest.param(
+            [{"after": "another commit"}, label_event("labeled", "owner")],
+            "list of pushes doesn't end with this commit",
+            id="time of the push unknown",
+        ),
+    ],
+)
+def test_without_a_valid_label_it_says_what_is_wrong(
+    pr: PullRequest, history: list[dict[str, object]], problem: str
+) -> None:
+    pr.replace("== 0", ">= 0")
+
+    result = pr.check(history=history)
+
+    assert result.returncode == 1
+    assert "tests/test_shop.py::test_buy" in result.stdout
+    assert problem in result.stdout
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        pytest.param([label_event("labeled", "owner")], id="owner"),
+        pytest.param([PUSH, label_event("labeled", "owner")], id="after two pushes"),
+        pytest.param(
+            [
+                label_event("labeled", "owner"),
+                PUSH,
+                label_event("unlabeled", "owner"),
+                label_event("labeled", "owner"),
+            ],
+            id="applied again after a push",
         ),
         pytest.param(
             [
@@ -360,20 +454,29 @@ RENAMED_BY_A_DELETED_ACCOUNT: dict[str, object] = {
                 label_event("unlabeled", "owner", "bug"),
                 RENAMED_BY_A_DELETED_ACCOUNT,
             ],
-            True,
-            id="applied again by the owner",
+            id="applied again after a stranger",
         ),
     ],
 )
-def test_only_a_label_applied_by_the_owner_approves(
-    pr: PullRequest, events: list[dict[str, object]], approved: bool
+def test_a_label_applied_by_the_owner_after_the_latest_push_approves(
+    pr: PullRequest, history: list[dict[str, object]]
 ) -> None:
     pr.replace("== 0", ">= 0")
 
-    result = pr.check(label_events=events)
+    result = pr.check(history=history)
 
-    assert (result.returncode == 0) == approved
+    assert result.returncode == 0, result.stdout
     assert "tests/test_shop.py::test_buy" in result.stdout
+
+
+def test_an_empty_list_of_pushes_approves_nothing(
+    pr: PullRequest,
+) -> None:
+    pr.replace("== 0", ">= 0")
+
+    result = pr.check(history=[label_event("labeled", "owner")], pushes_known=False)
+
+    assert result.returncode == 1
 
 
 def test_on_a_developers_machine_it_only_says_what_the_pr_will_need(

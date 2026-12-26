@@ -91,9 +91,21 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           LABEL_EVENTS: ${{ runner.temp }}/label-events.jsonl
+      # When GitHub received the latest commit. One page is enough: the check is
+      # red if the latest push isn't on it.
+      - run: >-
+          gh api --method GET --field per_page=100 --raw-field "ref=refs/heads/$BRANCH"
+          --jq '.[]' "repos/$HEAD_REPO/activity" > "$PUSHES"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Not this repo when the PR comes from a fork.
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          PUSHES: ${{ runner.temp }}/pushes.jsonl
       - run: make changed-tests
         env:
           LABEL_EVENTS: ${{ runner.temp }}/label-events.jsonl
+          PUSHES: ${{ runner.temp }}/pushes.jsonl
 
   # Waits for the Review, which review.yml runs.
   review-result:
