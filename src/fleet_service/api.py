@@ -88,12 +88,16 @@ class CommandName(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
 
 
+# What a command can be stored as: it stays pending until the device takes it.
+CommandStatus = Literal["pending", "acknowledged"]
+
+
 class StoredCommand(BaseModel):
-    """A command the service has taken, and not given to the device yet."""
+    """A command the service holds, as a customer sent it and as it stands now."""
 
     command_id: str
     name: str
-    status: Literal["pending"]
+    status: CommandStatus
 
 
 class PendingCommand(BaseModel):
@@ -368,6 +372,40 @@ def create_app(
             },
         )
         return StoredCommand(command_id=command_id, name=command.name, status="pending")
+
+    @app.get("/devices/{device_id}/commands/{command_id}")
+    def read_command(
+        device_id: DeviceId,
+        command_id: CommandId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> StoredCommand:
+        """Return one command as the service holds it, with its status.
+
+        `status` stays `pending` until the device acknowledges the command, and is
+        `acknowledged` from then on. Reading it changes nothing, so the device still
+        gets a command its customer has looked at.
+        """
+        device = stored_device(device_id)
+        # One refusal for both cases, so nobody can discover another's devices.
+        if device.get("customer_id", {}).get("S") != customer_id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        command = dynamodb.get_item(
+            TableName=COMMANDS_TABLE,
+            Key={"device_id": {"S": device_id}, "command_id": {"S": command_id}},
+            # A consistent read, so that an acknowledgement shows as soon as the
+            # device's `204` has promised it.
+            ConsistentRead=True,
+        ).get("Item", {})
+        # One refusal for both cases, so nobody can discover another's commands.
+        if not command:
+            raise HTTPException(status_code=404, detail="Command not found")
+        return StoredCommand.model_validate(
+            {
+                "command_id": command_id,
+                "name": command.get("name", {}).get("S", ""),
+                "status": command.get("status", {}).get("S", "pending"),
+            }
+        )
 
     @app.get("/devices/{device_id}/commands")
     def read_pending_commands(
