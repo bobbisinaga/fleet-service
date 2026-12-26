@@ -111,11 +111,12 @@ If the reviewer misbehaves, open a PR that removes `review-result` from the `nee
 
 ### Fix-ups
 
-When the checks of a PR by the factory fail, the factory tries to repair it once, without being asked. An agent gets the issue, the PR's code and what failed. The factory then adds one commit to the PR, posts a reply by the agent, or both. One comment on the PR records the result, its cost and its Trace ID.
+When the checks of a PR by the factory fail, the factory tries to repair it without being asked, up to three times. In each round, an agent gets the issue, the PR's code, what failed and what earlier rounds tried. The factory then adds one commit to the PR, posts a reply by the agent, or both. One comment on the PR lists every round with its result, its cost, its Trace ID and the size of the PR after it. It also says what happens next, or why the rounds stopped.
 
 - **Your push ends it.** Once anyone but the factory has pushed to the PR, no Fix-up starts. If you push while one is running, your commit stays and the Fix-up's result is discarded.
-- **Nothing to repair:** if `make check` passes in the factory's container, no agent runs. That is the case when a PR only waits for `test-change-approved`.
-- **Limits:** $0.25, and 500 changed lines for the whole PR. The agent may not touch workflows, gates, settings or dependencies.
+- **A round without a commit ends it too,** for example when its patch is refused, or when the agent only replies.
+- **Nothing to repair:** no agent runs when `make check` passes in the factory's container. When only `test-change-approved` is missing, the comment says that the PR waits for it.
+- **Limits:** three rounds and $0.25 for all of them together, and 500 changed lines for the whole PR. The agent may not touch workflows, gates, settings or dependencies.
 
 ### Who can start a Review or a Fix-up
 
