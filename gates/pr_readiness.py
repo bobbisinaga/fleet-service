@@ -6,20 +6,33 @@ Uses only the standard library, so the verdict doesn't depend on an install step
 
 import json
 import sys
+from typing import Any
 
 # Listed here as well as in the workflow, so that a check dropped from the
 # workflow is reported as missing instead of silently no longer counting.
+# `review-result` is left out on purpose. It counts because the workflow's `needs` lists
+# it, so taking it off that list is all it takes to stop Reviews from blocking.
 EXPECTED_CHECKS = ("lint", "types", "test", "emails", "changed-tests")
 
 
+def describe(check: str, needs: dict[str, dict[str, Any]]) -> str:
+    """The check's name, with the reason if its job gave one as an output."""
+    reason = needs.get(check, {}).get("outputs", {}).get("reason")
+    return f"{check} ({reason})" if reason else check
+
+
 def main() -> int:
-    needs: dict[str, dict[str, object]] = json.load(sys.stdin)
+    needs: dict[str, dict[str, Any]] = json.load(sys.stdin)
     results: dict[str, object] = dict.fromkeys(EXPECTED_CHECKS, "missing")
     results |= {check: need["result"] for check, need in needs.items()}
     for check, result in results.items():
         print(f"{check}: {result}")
 
-    not_passed = [check for check, result in results.items() if result != "success"]
+    not_passed = [
+        describe(check, needs)
+        for check, result in results.items()
+        if result != "success"
+    ]
     if not_passed:
         # "::error::" makes GitHub show the line on the PR's checks page.
         print(

@@ -67,7 +67,7 @@ uv run pytest -k never_reported             # tests whose name matches
 
 ## PR Readiness
 
-Every PR runs the same checks as `make check`, then **PR Readiness** gives the single verdict. It is green only when every expected check ran and passed: a check that failed, was skipped, was cancelled or is missing makes it red.
+Every PR runs the same checks as `make check` and waits for its [Review](#review), then **PR Readiness** gives the single verdict. It is green only when every expected check ran and passed: a check that failed, was skipped, was cancelled or is missing makes it red.
 
 `main` is protected by two GitHub rulesets:
 
@@ -84,17 +84,36 @@ The check compares code without running it, so it can miss an indirect way to sw
 
 ### Changing the gates
 
-A new check needs a target in the `Makefile`'s `check` list, a job in `.github/workflows/pr.yml`, a place in that workflow's `needs` list, and its name in `gates/pr_readiness.py`.
+A new check needs a target in the `Makefile`'s `check` list, a job in `.github/workflows/pr.yml`, a place in that workflow's `needs` list, and its name in `gates/pr_readiness.py`. The exception is `review-result`, which exists only on a PR and is only in the `needs` list.
 
 A PR runs its own copy of the workflow, the gate and the checks' settings, so it could make itself green. Read any change to `.github/`, `gates/`, `Makefile` or `pyproject.toml` before merging it.
 
 ## Review
 
-The Software Factory also reviews every PR by the owner or the factory: a model reads the change without running it, and its findings appear in one comment. A new push starts a new Review. The result is the commit status `Review`. It is only advice, and PR Readiness doesn't look at it.
+The Software Factory also reviews every PR by the owner or the factory: a model reads the change without running it, and its findings appear in one comment. A new push starts a new Review. The result is the commit status `Review`: passed, blocked, failed or not reviewed.
+
+PR Readiness waits up to 25 minutes for the result on the PR's latest commit, and is red unless the Review passed. Its message says whether the Review found a problem, failed, didn't happen or is missing. After a PR is reopened or force-pushed, only a new result counts. The owner can also set the result by running the factory's `review` command by hand.
+
+### Overruling a Review
+
+The owner applies the label `review-overruled` and gives the reason in a comment. The label counts only if the owner applied it after the latest commit got its result. So after a new push, or when a Review ran again, remove it and apply it again. It doesn't replace a missing result.
+
+### Running a failed Review again
+
+PR Readiness doesn't notice a new result by itself, so this takes two steps. Both also work with the "Re-run" buttons on GitHub.
+
+1. `gh run rerun <ID of the Review run>`, and wait until it is done.
+2. `gh run rerun <ID of the PR run> --failed`. If that run was green, leave out `--failed`.
+
+### Turning blocking off
+
+If the reviewer misbehaves, open a PR that removes `review-result` from the `needs` list of `pr-readiness` in `.github/workflows/pr.yml`. A PR runs its own copy of that file, so a broken reviewer can't block this one. Reviews then only comment. Putting the name back turns blocking on again.
+
+### Who can start a Review
 
 Two policies under Settings → Actions → Policies control which events may start a workflow:
 
-- **`review.yml`** starts only for `pull_request_target`, and only when the owner or the factory's App caused the event. GitHub refuses anyone else's PR before the job, which has secrets, can start. So that PR gets no Review and no result. If the owner closes and reopens it, the job starts but only sets the result "not reviewed".
+- **`review.yml`** starts only for `pull_request_target`, and only when the owner or the factory's App caused the event. GitHub refuses anyone else's PR before the job, which has secrets, can start. So that PR gets no Review and no result, and stays red. If the owner closes and reopens it, the job starts but only sets the result "not reviewed".
 - **Every other workflow** starts only for `pull_request` and `issues`. A workflow that needs another event is blocked until the policy allows it.
 
 GitHub always takes this workflow from `main`, so a PR that changes `.github/workflows/review.yml` is still reviewed by the old version.

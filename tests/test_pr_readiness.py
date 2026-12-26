@@ -56,3 +56,21 @@ def test_red_when_a_check_nobody_listed_as_expected_fails() -> None:
 
     assert verdict.returncode == 1
     assert "new: failure" in verdict.stdout
+
+
+def test_repeats_the_reason_that_a_failed_check_gave() -> None:
+    needs: dict[str, object] = {name: {"result": "success"} for name in ALL_PASSED}
+    needs["review-result"] = {
+        "result": "failure",
+        "outputs": {"reason": "the Review failed"},
+    }
+    verdict = subprocess.run(  # noqa: S603 - runs our own script
+        [sys.executable, COMMAND],
+        input=json.dumps(needs),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert verdict.returncode == 1
+    assert "review-result (the Review failed)" in verdict.stdout
