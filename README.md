@@ -89,6 +89,11 @@ A PR runs its own copy of the workflow, the gate and the checks' settings, so it
 
 ## Review
 
-The Software Factory also reviews every PR by the owner or the factory: a model reads the change without running it, and its findings appear in one comment. A new push starts a new Review. The result is the commit status `Review`. It is only advice, and PR Readiness doesn't look at it. Any other PR gets the result "not reviewed".
+The Software Factory also reviews every PR by the owner or the factory: a model reads the change without running it, and its findings appear in one comment. A new push starts a new Review. The result is the commit status `Review`. It is only advice, and PR Readiness doesn't look at it.
+
+Two policies under Settings → Actions → Policies control which events may start a workflow:
+
+- **`review.yml`** starts only for `pull_request_target`, and only when the owner or the factory's App caused the event. GitHub refuses anyone else's PR before the job, which has secrets, can start. So that PR gets no Review and no result. If the owner closes and reopens it, the job starts but only sets the result "not reviewed".
+- **Every other workflow** starts only for `pull_request` and `issues`. A workflow that needs another event is blocked until the policy allows it.
 
 GitHub always takes this workflow from `main`, so a PR that changes `.github/workflows/review.yml` is still reviewed by the old version.
