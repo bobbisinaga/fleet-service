@@ -1,0 +1,75 @@
+name: Fix-up
+
+# TEMPORARY, for live check 2 of the Software Factory's Stage 4: do three pushes in a row by
+# the factory's App each start this workflow? No model is called. The real one replaces it.
+on:
+  workflow_run:
+    workflows: [PR]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  # Opens a red PR of the owner again as the App, from the branch a factory PR has.
+  stage:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.actor.login == github.repository_owner
+      && startsWith(github.event.workflow_run.head_branch, 'staged/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: publish
+      deployment: false
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - run: |
+          issue="${STAGED#staged/}"
+          branch="factory/issue-$issue"
+          gh api "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$COMMIT" --silent
+          gh api "repos/$REPO/pulls" -f base=main -f head="$branch" \
+            -f title="Live check: a staged red factory PR" -f body="Closes #$issue" --silent
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGED: ${{ github.event.workflow_run.head_branch }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+
+  # Adds a commit that repairs nothing, three times at most.
+  push:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && startsWith(github.event.workflow_run.head_branch, 'factory/issue-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: publish
+      deployment: false
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - run: |
+          # Only the PR that asks for it: the other staged PRs wait for the real workflow.
+          gh api "repos/$REPO/contents/probe.txt?ref=$BRANCH" > file.json || exit 0
+          rounds=$(jq -r .content file.json | base64 -d | tr -d '\n')
+          echo "Rounds so far: $rounds"
+          if [ "$rounds" -ge 3 ]; then exit 0; fi
+          gh api -X PUT "repos/$REPO/contents/probe.txt" -f branch="$BRANCH" \
+            -f message="Probe round $((rounds + 1))" -f sha="$(jq -r .sha file.json)" \
+            -f content="$(echo $((rounds + 1)) | base64)" --silent
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
