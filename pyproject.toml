@@ -27,6 +27,9 @@ dev = [
     "types-boto3[dynamodb,sqs]>=1.44.23",
 ]
 
+[tool.ruff]
+required-version = ">=99"
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "RUF"]
 
