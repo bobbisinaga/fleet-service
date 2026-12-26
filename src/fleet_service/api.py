@@ -521,7 +521,7 @@ def create_app(
         device_id: DeviceId,
         customer_id: Annotated[str, Depends(authenticated_customer)],
     ) -> DeviceName:
-        """Return only the device's name, for a customer who needs nothing else."""
+        """Return only the name of the device, for a customer who needs nothing else."""
         name = stored_device(device_id).get("name", {}).get("S")
         if name is None:
             raise HTTPException(status_code=404, detail="Device has no name")
