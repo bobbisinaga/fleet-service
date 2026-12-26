@@ -109,11 +109,20 @@ PR Readiness doesn't notice a new result by itself, so this takes two steps. Bot
 
 If the reviewer misbehaves, open a PR that removes `review-result` from the `needs` list of `pr-readiness` in `.github/workflows/pr.yml`. A PR runs its own copy of that file, so a broken reviewer can't block this one. Reviews then only comment. Putting the name back turns blocking on again.
 
-### Who can start a Review
+### Fix-ups
 
-Two policies under Settings → Actions → Policies control which events may start a workflow:
+When the checks of a PR by the factory fail, the factory tries to repair it once, without being asked. An agent gets the issue, the PR's code and what failed. The factory then adds one commit to the PR, posts a reply by the agent, or both. One comment on the PR records the result, its cost and its Trace ID.
+
+- **Your push ends it.** Once anyone but the factory has pushed to the PR, no Fix-up starts. If you push while one is running, your commit stays and the Fix-up's result is discarded.
+- **Nothing to repair:** if `make check` passes in the factory's container, no agent runs. That is the case when a PR only waits for `test-change-approved`.
+- **Limits:** $0.25, and 500 changed lines for the whole PR. The agent may not touch workflows, gates, settings or dependencies.
+
+### Who can start a Review or a Fix-up
+
+Three policies under Settings → Actions → Policies control which events may start a workflow:
 
 - **`review.yml`** starts only for `pull_request_target`, and only when the owner or the factory's App caused the event. GitHub refuses anyone else's PR before the job, which has secrets, can start. So that PR gets no Review and no result, and stays red. If the owner closes and reopens it, the job starts but only sets the result "not reviewed".
+- **`fix-up.yml`** starts only for `workflow_run`, and only when the owner or the factory's App caused the event.
 - **Every other workflow** starts only for `pull_request` and `issues`. A workflow that needs another event is blocked until the policy allows it.
 
-GitHub always takes this workflow from `main`, so a PR that changes `.github/workflows/review.yml` is still reviewed by the old version.
+GitHub always takes both workflows from `main`, so a PR that changes `review.yml` is still reviewed by the old version, and one that changes `fix-up.yml` is still repaired by the old one.
