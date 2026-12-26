@@ -86,3 +86,9 @@ The check compares code without running it, so it can miss an indirect way to sw
 A new check needs a target in the `Makefile`'s `check` list, a job in `.github/workflows/pr.yml`, a place in that workflow's `needs` list, and its name in `gates/pr_readiness.py`.
 
 A PR runs its own copy of the workflow, the gate and the checks' settings, so it could make itself green. Read any change to `.github/`, `gates/`, `Makefile` or `pyproject.toml` before merging it.
+
+## Review
+
+The Software Factory also reviews every PR by the owner or the factory: a model reads the change without running it, and its findings appear in one comment. A new push starts a new Review. The result is the commit status `Review`. It is only advice, and PR Readiness doesn't look at it. Any other PR gets the result "not reviewed".
+
+GitHub always takes this workflow from `main`, so a PR that changes `.github/workflows/review.yml` is still reviewed by the old version.

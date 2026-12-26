@@ -1,0 +1,59 @@
+name: Review
+
+# Has the Software Factory review every PR. All decisions, such as whose PRs are reviewed,
+# are made by the factory's `review` command. This file only gives it what it needs.
+#
+# With `pull_request_target`, GitHub takes this file from `main`, so a PR can't change how
+# it is reviewed. The job has secrets, so it must never check out or run the PR's code.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+# A new push makes the older Review pointless, so it is cancelled to save its cost.
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    # Two calls to the model may take five minutes each.
+    timeout-minutes: 20
+    environment:
+      name: agent # Has the keys, and only for `main`
+      deployment: false # Otherwise every Review shows up as a deployment
+    permissions:
+      contents: read
+      issues: read # The issue that the PR closes
+      pull-requests: write # The comment
+      statuses: write # The result, on the PR's latest commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: fleet-service
+          fetch-depth: 0 # Also fetches the PR's commits, which are only read
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/software-factory
+          ref: main
+          path: software-factory
+          ssh-key: ${{ secrets.FACTORY_READ_KEY }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+          enable-cache: false # Anyone could read it, and the factory is private
+      # Its own step, so that installing packages never sees the secrets below.
+      - run: uv sync --project software-factory --locked --no-dev
+      - run: >-
+          uv run --project software-factory --no-sync review
+          --event "$GITHUB_EVENT_PATH" --repo fleet-service
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LANGFUSE_PROJECT_ID: ${{ secrets.LANGFUSE_PROJECT_ID }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
