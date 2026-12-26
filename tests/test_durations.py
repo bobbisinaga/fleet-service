@@ -11,6 +11,8 @@ from fleet_service.durations import describe_seconds
         (3660, "1 h 1 min"),
         (86_400, "1 d"),
         (90_061, "1 d 1 h 1 min 1 s"),
+        (8_640_000, "100 d"),
+        (8_640_000 + 3_660, "100 d 1 h 1 min"),
     ],
 )
 def test_a_duration_is_said_in_words(seconds: int, words: str) -> None:
