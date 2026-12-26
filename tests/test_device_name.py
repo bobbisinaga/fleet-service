@@ -246,3 +246,14 @@ def test_a_customer_reads_only_the_name(fleet: Fleet) -> None:
     answer = fleet.http.get(f"/devices/{device.id}/name", headers=owner)
 
     assert answer.json() == {"name": "Front door"}
+
+
+def test_the_name_of_another_customers_device_is_not_found(fleet: Fleet) -> None:
+    owner = fleet.new_customer()
+    device = Device(fleet.http, owner)
+    give_a_name(fleet, owner, device.id, "Front door")
+
+    answer = fleet.http.get(f"/devices/{device.id}/name", headers=fleet.new_customer())
+
+    assert answer.status_code == 404
+    assert answer.json() == {"detail": "Device not found"}
