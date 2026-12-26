@@ -20,3 +20,7 @@ def test_a_duration_is_said_in_words(seconds: int, words: str) -> None:
 def test_a_negative_duration_is_refused() -> None:
     with pytest.raises(ValueError, match="negative"):
         describe_seconds(-1)
+
+
+def test_zero_seconds_is_said_as_zero_minutes() -> None:
+    assert describe_seconds(0) == "0 min"
