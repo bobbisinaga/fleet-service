@@ -1,8 +1,9 @@
 name: Fix-up
 
 # Starts the Software Factory on a factory PR whose checks failed, or on which the owner
-# commented `/fix-up <request>`. All decisions are made by the factory's three commands,
-# `reserve-fix-up`, `fix-up` and `publish-fix-up`. This file only gives each one what it needs.
+# commented `/fix-up <request>`. All decisions are made by the factory's four commands,
+# `reserve-fix-up`, `fix-up`, `publish-fix-up` and `retrospective`. This file only gives each
+# one what it needs.
 # GitHub takes it from `main`, so a PR can't change it.
 on:
   workflow_run:
@@ -185,3 +186,57 @@ jobs:
           --run-id "$GITHUB_RUN_ID"
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+
+  # Says on the PR why its Fix-ups stopped before it was green. The command reads from the PR
+  # whether they did, so if this job fails, it can be run again alone.
+  retrospective:
+    needs: [reserve, agent, publish]
+    # Also when the agent job failed, or when no round was reserved: the loop may have stopped.
+    # Not after a failed `publish`, which may still owe the PR a reply. Running that again
+    # also runs this.
+    if: always() && needs.reserve.result != 'skipped' && needs.publish.result != 'failure'
+    runs-on: ubuntu-24.04
+    # Two calls to the model may take five minutes each.
+    timeout-minutes: 20
+    environment:
+      name: agent
+      deployment: false
+    # Unlike the agent job, it may write to the PR: it runs none of the PR's code, and its
+    # model has no tools.
+    permissions:
+      actions: read # The logs of the failed checks
+      contents: read
+      issues: read
+      pull-requests: write # The comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: fleet-service
+          fetch-depth: 0 # The PR may be based on an older commit
+          persist-credentials: false
+      # Fetched, but never checked out here: the PR's commits are only read.
+      - run: git -C fleet-service fetch --quiet origin "$COMMIT:refs/heads/checked"
+        env:
+          COMMIT: ${{ github.event.workflow_run.head_sha || format('refs/pull/{0}/head', github.event.issue.number) }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/software-factory
+          ref: main
+          path: software-factory
+          ssh-key: ${{ secrets.FACTORY_READ_KEY }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.30"
+          enable-cache: false # Anyone could read it, and the factory is private
+      # Its own step, so that installing packages never sees the secrets below.
+      - run: uv sync --project software-factory --locked --no-dev
+      - run: >-
+          uv run --project software-factory --no-sync retrospective
+          --event "$GITHUB_EVENT_PATH" --repo fleet-service
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LANGFUSE_PROJECT_ID: ${{ secrets.LANGFUSE_PROJECT_ID }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
