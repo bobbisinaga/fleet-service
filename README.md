@@ -116,7 +116,7 @@ When the checks of a PR by the factory fail, the factory tries to repair it with
 - **Your push ends it.** Once anyone but the factory has pushed to the PR, no Fix-up starts by itself. If you push while one is running, your commit stays and the Fix-up's result is discarded.
 - **A round without a commit ends it too,** for example when its patch is refused, or when the agent only replies.
 - **Nothing to repair:** no agent runs when `make check` passes in the factory's container. When only `test-change-approved` is missing, the comment says that the PR waits for it.
-- **A Retrospective follows** when the rounds have stopped and the checks still fail. This comment says what each round tried, what still fails and why, but not what to do next: that is your decision. It costs about a cent on top of the limit. There is none while the PR only waits for you, or after your own push. If it failed, open the run that it came from and choose "Re-run failed jobs".
+- **A Retrospective follows** when the rounds have stopped and the checks still fail. This comment says what each round tried, what still fails and why, but not what to do next: that is your decision. It costs about a cent on top of the limit. There is none when only the Review or your approval of changed tests keeps the PR red, or after your own push. If it failed, open the run that it came from and choose "Re-run failed jobs".
 - **Limits:** three rounds and $0.25 for all of them together, and 500 changed lines for the whole PR. The agent may not touch workflows, gates, settings or dependencies.
 
 ### Ask for a Fix-up
