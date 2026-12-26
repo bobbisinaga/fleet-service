@@ -516,6 +516,35 @@ def create_app(
         except dynamodb.exceptions.ConditionalCheckFailedException as error:
             not_found(error)
 
+    @app.delete("/devices/{device_id}/name", status_code=204)
+    def take_the_name_away(
+        device_id: DeviceId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> None:
+        """Take the device's name away, leaving it as it was before it had one.
+
+        A device that has no name is left as it is, and still answers `204`, so
+        that a customer who asks twice can't tell the difference.
+        """
+        try:
+            dynamodb.update_item(
+                TableName=DEVICES_TABLE,
+                Key={"device_id": {"S": device_id}},
+                # Taking the name away rather than writing an empty one, so that the
+                # device's state shows no name at all, like a never-named one's.
+                UpdateExpression="REMOVE #name",
+                # "name" is a DynamoDB reserved word, so it goes into the expression
+                # by name.
+                ExpressionAttributeNames={"#name": "name"},
+                # Only the customer's own device, so that another customer's, a missing
+                # one and one already removed all get the same refusal, and nothing is
+                # written for any of them.
+                ConditionExpression="customer_id = :customer_id",
+                ExpressionAttributeValues={":customer_id": {"S": customer_id}},
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
+
     @app.post("/devices/{device_id}/credential", status_code=201)
     def replace_credential(
         device_id: DeviceId,

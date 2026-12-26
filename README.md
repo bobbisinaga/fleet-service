@@ -4,7 +4,7 @@ A backend for generic connected devices: it takes in telemetry, keeps each devic
 
 So far:
 
-- **A customer** can register a device, list the devices they have, read one's state, name one, replace one's credential, remove one, send one a command and read a command's status.
+- **A customer** can register a device, list the devices they have, read one's state, name one, take one's name away, replace one's credential, remove one, send one a command and read a command's status.
 - **A device** can send telemetry, read the commands waiting for it and acknowledge one it has taken.
 
 Every request except the health check needs a secret, sent as `Authorization: Bearer <secret>`: the customer's API key, or the device's own credential.
@@ -16,6 +16,7 @@ Every request except the health check needs a secret, sent as `Authorization: Be
 | `GET /devices` | API key | Lists the customer's devices, sorted by device ID. Only the IDs are in the list. It can be asked for a page with `limit`, from 1 to 100, and `after`, a device ID: the list then holds at most `limit` devices, starting with the first ID that sorts after `after`, and `next_after`, the last ID on the page, when more devices follow. |
 | `GET /devices/{device_id}` | API key | Returns the device's state, with its `name` when the customer has given it one. `has_reported` is `false` until its first telemetry is processed. |
 | `PUT /devices/{device_id}/name` | API key | Gives the device the name in the body, `{"name": "Front door"}`, and answers `204` with no body. A name is text of 1 to 64 characters, and naming it again replaces the name. |
+| `DELETE /devices/{device_id}/name` | API key | Takes the device's name away and answers `204` with no body. The device's state then shows no name at all, like that of a device that was never named, and it can be named again. Everything else about it stays as it is: its readings, its message count and its credential. A device without a name answers `204` too, and is left as it is. Another customer's device, a missing one and a removed one are all refused with `404`, and nothing is written for any of them. |
 | `POST /devices/{device_id}/credential` | API key | Gives the device a new credential and answers `201` with its ID and the credential, the same shape as `POST /devices`. The credential is only its hash in the database and is never shown again, and the old one stops working at once, so a device that goes on sending with it is refused like one with an invalid one. Nothing else about the device changes, and the telemetry it has already sent is still processed. Another customer's device and a missing one are both refused with `404`, and nothing is written for either. |
 | `DELETE /devices/{device_id}` | API key | Removes the device and answers `204` with no body. The device leaves the list, reading its state is refused like that of a device that never existed, and its credential stops working. Telemetry still in the queue at the removal changes nothing. |
 | `POST /devices/{device_id}/commands` | API key | Stores the command in the body, `{"name": "restart"}`, and answers `201` with its ID and `status: "pending"`. A command name is text of 1 to 64 characters, and the ID is the service's own, so sending one again is a new command. |
