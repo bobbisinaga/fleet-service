@@ -97,3 +97,5 @@ Two policies under Settings → Actions → Policies control which events may st
 - **Every other workflow** starts only for `pull_request` and `issues`. A workflow that needs another event is blocked until the policy allows it.
 
 GitHub always takes this workflow from `main`, so a PR that changes `.github/workflows/review.yml` is still reviewed by the old version.
+
+Live check from a second account
