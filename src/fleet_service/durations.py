@@ -9,5 +9,6 @@ def describe_seconds(seconds: int) -> str:
     parts: list[str] = []
     for name, size in _UNITS:
         count, seconds = divmod(seconds, size)
-        parts.append(f"{count} {name}")
-    return " ".join(parts)
+        if count:
+            parts.append(f"{count} {name}")
+    return " ".join(parts) if parts else "0 s"
