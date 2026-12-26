@@ -17,6 +17,6 @@ test:
 emails:
 	uv run --locked python gates/commit_emails.py
 
-# Compares commits, so it doesn't see uncommitted changes. LABEL_EVENTS is set only on a PR.
+# Compares commits, so it doesn't see uncommitted changes. LABEL_EVENTS and PUSHES are set only on a PR.
 changed-tests:
 	uv run --locked python gates/changed_tests.py

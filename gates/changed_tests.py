@@ -13,10 +13,11 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from labels import applied_by_owner
+from labels import applied_by_owner, last_change
 
 LABEL = "test-change-approved"
 
@@ -207,13 +208,42 @@ def needing_approval() -> Iterator[str]:
         yield from compare_file(base, status, path)
 
 
-def approved(label_events: Path) -> bool:
-    """Whether the label is on the PR now and the repo's owner put it there.
+def read_entries(file: Path) -> list[dict[str, Any]]:
+    """Read one of GitHub's lists, saved as one JSON object per line."""
+    # Not `splitlines`, which also splits at characters that JSON allows in a text.
+    return [json.loads(line) for line in file.read_text().split("\n") if line]
 
-    The file has GitHub's issue events, one JSON object per line.
+
+def missing_approval(label_events: Path, pushes: Path) -> str | None:
+    """Say why the label doesn't approve the PR's latest commit, or None if it does.
+
+    The PR's list of labels doesn't say who applied them or when, so this reads its
+    history: GitHub's issue events. The time of a push comes from GitHub's list of
+    changes to the PR's branch, because anyone can set the date of a commit.
     """
-    events = [json.loads(line) for line in label_events.read_text().split("\n") if line]
-    return applied_by_owner(events, LABEL) is not None
+    events = read_entries(label_events)
+    label = last_change(events, LABEL)
+    if label is None or label["event"] == "unlabeled":
+        return f"The label {LABEL} is missing. The repo's owner must apply it."
+
+    again = "The repo's owner must remove it and apply it again."
+    if applied_by_owner(events, LABEL) is None:
+        # GitHub gives no actor when the account was deleted.
+        actor = label["actor"]["login"] if label["actor"] else "a deleted account"
+        return f"The label {LABEL} was applied by {actor}, which doesn't count. {again}"
+
+    # GitHub doesn't document the order of the list. IDs only go up.
+    push = max(read_entries(pushes), key=lambda push: push["id"], default=None)
+    if push is None or push["after"] != git("rev-parse", "HEAD").strip():
+        return (
+            f"GitHub's list of pushes doesn't end with this commit, so {LABEL} "
+            "may be older than the latest push. Run this check again."
+        )
+    # Both times are in whole seconds, so a label from the same second may be older.
+    applied = datetime.fromisoformat(label["created_at"])
+    if applied <= datetime.fromisoformat(push["timestamp"]):
+        return f"The label {LABEL} is older than the latest push. {again}"
+    return None
 
 
 def main() -> int:
@@ -229,14 +259,12 @@ def main() -> int:
             f"Changed tests: the PR will need the label {LABEL} from the repo's owner"
         )
         return 0
-    if approved(Path(label_events)):
+    problem = missing_approval(Path(label_events), Path(os.environ["PUSHES"]))
+    if problem is None:
         print("Changed tests: approved by the repo's owner")
         return 0
     # "::error::" makes GitHub show the line on the PR's checks page.
-    print(
-        f"::error::Existing tests changed. The repo's owner must apply {LABEL}, "
-        "and nobody else's label counts."
-    )
+    print(f"::error::Existing tests changed. {problem}")
     return 1
 
 
