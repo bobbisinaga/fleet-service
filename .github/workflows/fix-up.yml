@@ -130,9 +130,9 @@ jobs:
           overwrite: true # When the job is run again
 
   publish:
-    needs: agent
+    needs: [reserve, agent]
     # Also when the agent job failed or was cancelled, so that the PR says so.
-    if: always() && needs.agent.result != 'skipped'
+    if: always() && needs.reserve.outputs.reserved == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
