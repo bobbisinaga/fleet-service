@@ -22,5 +22,5 @@ def test_a_negative_duration_is_refused() -> None:
         describe_seconds(-1)
 
 
-def test_zero_seconds_is_said_as_zero_minutes() -> None:
-    assert describe_seconds(0) == "0 min"
+def test_zero_seconds_is_said_as_zero_seconds() -> None:
+    assert describe_seconds(0) == "0 s"
