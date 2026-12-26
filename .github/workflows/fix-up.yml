@@ -1,12 +1,15 @@
 name: Fix-up
 
-# Starts the Software Factory on a factory PR whose checks failed. All decisions are made by the
+# Starts the Software Factory on a factory PR whose checks failed, or on which the owner
+# commented `/fix-up <request>`. All decisions are made by the
 # factory's two commands, `fix-up` and `publish-fix-up`. This file only gives each one what it
 # needs. GitHub takes it from `main`, so a PR can't change it.
 on:
   workflow_run:
     workflows: [PR]
     types: [completed]
+  issue_comment:
+    types: [created]
 
 permissions: {}
 
@@ -19,9 +22,14 @@ jobs:
   agent:
     # Only saves starting a machine for nothing. The command decides, and checks this too.
     if: >-
-      github.event.workflow_run.conclusion == 'failure'
+      (github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'failure'
       && github.event.workflow_run.head_repository.full_name == github.repository
-      && startsWith(github.event.workflow_run.head_branch, 'factory/issue-')
+      && startsWith(github.event.workflow_run.head_branch, 'factory/issue-'))
+      || (github.event_name == 'issue_comment'
+      && github.event.issue.pull_request
+      && github.event.comment.user.login == github.repository_owner
+      && startsWith(github.event.comment.body, '/fix-up'))
     runs-on: ubuntu-24.04
     # The Fix-up's own limit is 20 minutes. The rest is for building its container.
     timeout-minutes: 40
@@ -45,7 +53,7 @@ jobs:
       # Fetched, but never checked out here: its code runs only in the container.
       - run: git -C fleet-service fetch --quiet origin "$COMMIT:refs/heads/checked"
         env:
-          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || format('refs/pull/{0}/head', github.event.issue.number) }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/software-factory
@@ -98,7 +106,7 @@ jobs:
       # Fetched, but never checked out here: its code runs only in the container.
       - run: git -C fleet-service fetch --quiet origin "$COMMIT:refs/heads/checked"
         env:
-          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || format('refs/pull/{0}/head', github.event.issue.number) }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/software-factory
