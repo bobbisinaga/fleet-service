@@ -91,7 +91,8 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           LABEL_EVENTS: ${{ runner.temp }}/label-events.jsonl
-      # When GitHub received the latest commit. The first page has the newest pushes.
+      # When GitHub received the latest commit. One page is enough: the check is
+      # red if the latest push isn't on it.
       - run: >-
           gh api --method GET --field per_page=100 --raw-field "ref=refs/heads/$BRANCH"
           --jq '.[]' "repos/$HEAD_REPO/activity" > "$PUSHES"
