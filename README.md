@@ -113,17 +113,30 @@ If the reviewer misbehaves, open a PR that removes `review-result` from the `nee
 
 When the checks of a PR by the factory fail, the factory tries to repair it without being asked, up to three times. In each round, an agent gets the issue, the PR's code, what failed and what earlier rounds tried. The factory then adds one commit to the PR, posts a reply by the agent, or both. One comment on the PR lists every round with its result, its cost, its Trace ID and the size of the PR after it. It also says what happens next, or why the rounds stopped.
 
-- **Your push ends it.** Once anyone but the factory has pushed to the PR, no Fix-up starts. If you push while one is running, your commit stays and the Fix-up's result is discarded.
+- **Your push ends it.** Once anyone but the factory has pushed to the PR, no Fix-up starts by itself. If you push while one is running, your commit stays and the Fix-up's result is discarded.
 - **A round without a commit ends it too,** for example when its patch is refused, or when the agent only replies.
 - **Nothing to repair:** no agent runs when `make check` passes in the factory's container. When only `test-change-approved` is missing, the comment says that the PR waits for it.
 - **Limits:** three rounds and $0.25 for all of them together, and 500 changed lines for the whole PR. The agent may not touch workflows, gates, settings or dependencies.
+
+### Ask for a Fix-up
+
+To have a PR by the factory changed, comment on it as the owner:
+
+```
+/fix-up Also test a device that doesn't exist.
+```
+
+- **It also works on a green PR,** after the rounds have stopped, and after your own push. It hands the PR back to the factory until you push again.
+- **Each request allows three new rounds and $0.25.** If the checks fail after the Fix-up, the next rounds use up what is left of that.
+- **Only a new comment counts,** and only if it starts with `/fix-up`. Editing one starts nothing, and neither does a comment by anyone else.
+- **A refused request gets a comment with the reason,** for example when the text is missing or the PR isn't by the factory.
 
 ### Who can start a Review or a Fix-up
 
 Three policies under Settings → Actions → Policies control which events may start a workflow:
 
 - **`review.yml`** starts only for `pull_request_target`, and only when the owner or the factory's App caused the event. GitHub refuses anyone else's PR before the job, which has secrets, can start. So that PR gets no Review and no result, and stays red. If the owner closes and reopens it, the job starts but only sets the result "not reviewed".
-- **`fix-up.yml`** starts only for `workflow_run`, and only when the owner or the factory's App caused the event.
+- **`fix-up.yml`** starts only for `workflow_run` and `issue_comment`, and only when the owner or the factory's App caused the event.
 - **Every other workflow** starts only for `pull_request` and `issues`. A workflow that needs another event is blocked until the policy allows it.
 
 GitHub always takes both workflows from `main`, so a PR that changes `review.yml` is still reviewed by the old version, and one that changes `fix-up.yml` is still repaired by the old one.
