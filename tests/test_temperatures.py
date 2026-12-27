@@ -33,3 +33,12 @@ def test_without_a_reading_to_count_there_is_no_average(
     readings: list[float | None],
 ) -> None:
     assert average_temperature(readings) is None
+
+
+def test_a_reading_of_zero_counts() -> None:
+    # 0.0 °C is a reading, not a missing one.
+    assert average_temperature([0.0, 10.0]) == pytest.approx(5.0)
+
+
+def test_a_lone_reading_of_zero_is_its_own_average() -> None:
+    assert average_temperature([0.0]) == pytest.approx(0.0)

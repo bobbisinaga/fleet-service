@@ -9,7 +9,7 @@ def average_temperature(readings: list[float | None]) -> float | None:
     with a temperature is enough. Without any reading to count there is no
     average, and the result is `None`.
     """
-    known = [r for r in readings if r]
+    known = [r for r in readings if r is not None]
     if not known:
         return None
     return round(sum(known) / len(known), 1)
