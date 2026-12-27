@@ -10,7 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from fleet_service.device_state import (
     DeviceState,
@@ -53,10 +53,38 @@ class DeviceList(BaseModel):
     next_after: str | None = None
 
 
+# A name: text of 1 to 64 characters, the same limits in every request that carries
+# one, so that a device can be named when it is registered or afterwards.
+DeviceNameField = Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class DeviceName(BaseModel):
     """What a request to name a device carries, and the limits a name obeys."""
 
-    name: Annotated[str, Field(min_length=1, max_length=64)]
+    name: DeviceNameField
+
+
+def refuse_a_null_name(value: object) -> object:
+    """Refuse `null`, which isn't a name rather than none.
+
+    A request carries no name by leaving the field out, so `null` can only be a
+    mistake, and it gets the same refusal as any other name that isn't text.
+    """
+    if value is None:
+        raise ValueError("Must be text of 1 to 64 characters")
+    return value
+
+
+class OptionalDeviceName(BaseModel):
+    """What a request to register a device may carry: no name, or one.
+
+    A body that isn't there, or that carries no name, `{}` included, registers a
+    device the customer hasn't named yet. A name obeys the same limits as in a
+    request to name the device afterwards, and one that breaks them registers
+    nothing at all.
+    """
+
+    name: Annotated[DeviceNameField | None, BeforeValidator(refuse_a_null_name)] = None
 
 
 # The most messages one request can take, which bounds how long it runs.
@@ -127,6 +155,11 @@ CommandId = Annotated[str, Path(max_length=64)]
 # How many devices a page of the list can hold, so a customer with thousands of them
 # doesn't have to take them all at once.
 MAX_PAGE = 100
+
+# How many commands may wait for one device at a time, so that a device which stays
+# offline doesn't collect them without end, and never gets more than this in one
+# answer. Acknowledged commands no longer count.
+MAX_PENDING_COMMANDS = 100
 
 # auto_error is off so that a missing secret and a wrong one get the same refusal.
 api_key_header = HTTPBearer(
@@ -296,6 +329,15 @@ def create_app(
                 return commands
             query["ExclusiveStartKey"] = after
 
+    def count_pending_commands(device_id: str) -> int:
+        """Count the commands still waiting for a device.
+
+        Acknowledged ones are left out, so that a command the device has taken makes
+        room for another. Every page the table answers with is read, so that the count
+        isn't short of the pending commands an earlier page didn't hold.
+        """
+        return len(pending_commands(device_id))
+
     def authenticated_device(
         device_id: DeviceId,
         credential: Annotated[
@@ -313,17 +355,25 @@ def create_app(
     @app.post("/devices", status_code=201)
     def register_device(
         customer_id: Annotated[str, Depends(authenticated_customer)],
+        name: OptionalDeviceName | None = None,
     ) -> RegisteredDevice:
+        """Register a device, with the name the body carries if it carries one.
+
+        The answer holds only the ID and the credential, as it does for a device
+        that is registered without a name.
+        """
         device_id = str(uuid4())
         credential = secrets.token_urlsafe(32)
-        dynamodb.put_item(
-            TableName=DEVICES_TABLE,
-            Item={
-                "device_id": {"S": device_id},
-                "customer_id": {"S": customer_id},
-                "credential_hash": {"S": secret_hash(credential)},
-            },
-        )
+        item: dict[str, AttributeValueTypeDef] = {
+            "device_id": {"S": device_id},
+            "customer_id": {"S": customer_id},
+            "credential_hash": {"S": secret_hash(credential)},
+        }
+        if name is not None and name.name is not None:
+            # The name is stored in the same write as the device, so that a device
+            # on the list has the name the customer gave it, or none at all.
+            item["name"] = {"S": name.name}
+        dynamodb.put_item(TableName=DEVICES_TABLE, Item=item)
         return RegisteredDevice(device_id=device_id, credential=credential)
 
     def queue_telemetry(queued: QueuedTelemetry) -> None:
@@ -369,6 +419,12 @@ def create_app(
         # One refusal for both cases, so nobody can discover another's devices.
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
+        # A device that never takes its commands would collect them without end, so
+        # stop taking more once the limit is full. Acknowledged ones are no longer
+        # waiting, so they leave room. The command isn't stored, so that a device
+        # never gets one its customer was refused.
+        if count_pending_commands(device_id) >= MAX_PENDING_COMMANDS:
+            raise HTTPException(status_code=409, detail="Too many pending commands")
         command_id = str(uuid4())
         # The command is stored before it is answered, so that a device gets every
         # command a `201` promised. A removal that lands between the read and this
@@ -563,6 +619,35 @@ def create_app(
                     ":name": {"S": name.name},
                     ":customer_id": {"S": customer_id},
                 },
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
+
+    @app.delete("/devices/{device_id}/name", status_code=204)
+    def take_the_name_away(
+        device_id: DeviceId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> None:
+        """Take the device's name away, leaving it as it was before it had one.
+
+        A device that has no name is left as it is, and still answers `204`, so
+        that a customer who asks twice can't tell the difference.
+        """
+        try:
+            dynamodb.update_item(
+                TableName=DEVICES_TABLE,
+                Key={"device_id": {"S": device_id}},
+                # Taking the name away rather than writing an empty one, so that the
+                # device's state shows no name at all, like a never-named one's.
+                UpdateExpression="REMOVE #name",
+                # "name" is a DynamoDB reserved word, so it goes into the expression
+                # by name.
+                ExpressionAttributeNames={"#name": "name"},
+                # Only the customer's own device, so that another customer's, a missing
+                # one and one already removed all get the same refusal, and nothing is
+                # written for any of them.
+                ConditionExpression="customer_id = :customer_id",
+                ExpressionAttributeValues={":customer_id": {"S": customer_id}},
             )
         except dynamodb.exceptions.ConditionalCheckFailedException as error:
             not_found(error)
