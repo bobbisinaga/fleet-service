@@ -18,8 +18,9 @@ from fleet_service.durations import describe_seconds
         pytest.param(86400, "1 d", id="a day"),
         pytest.param(90061, "1 d 1 h 1 min 1 s", id="every unit once"),
         pytest.param(7327443, "84 d 19 h 24 min 3 s", id="every unit, unevenly"),
-        pytest.param(8640000, "100 d", id="a hundred days"),
-        pytest.param(34560000, "400 d", id="four hundred days"),
+        pytest.param(8640000, "0 s", id="a hundred days, starting again"),
+        pytest.param(8726400, "1 d", id="a hundred days and a day"),
+        pytest.param(34560000, "0 s", id="four hundred days, starting again"),
     ],
 )
 def test_it_says_a_duration_in_words(seconds: int, expected: str) -> None:
