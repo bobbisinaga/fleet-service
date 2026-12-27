@@ -156,6 +156,11 @@ CommandId = Annotated[str, Path(max_length=64)]
 # doesn't have to take them all at once.
 MAX_PAGE = 100
 
+# How many commands may wait for one device at a time, so that a device which stays
+# offline doesn't collect them without end, and never gets more than this in one
+# answer. Acknowledged commands no longer count.
+MAX_PENDING_COMMANDS = 100
+
 # auto_error is off so that a missing secret and a wrong one get the same refusal.
 api_key_header = HTTPBearer(
     auto_error=False, scheme_name="API key", description="A customer's API key"
@@ -312,6 +317,15 @@ def create_app(
                 return commands
             query["ExclusiveStartKey"] = after
 
+    def count_pending_commands(device_id: str) -> int:
+        """Count the commands still waiting for a device.
+
+        Acknowledged ones are left out, so that a command the device has taken makes
+        room for another. Every page the table answers with is read, so that the count
+        isn't short of the pending commands an earlier page didn't hold.
+        """
+        return len(pending_commands(device_id))
+
     def authenticated_device(
         device_id: DeviceId,
         credential: Annotated[
@@ -393,6 +407,12 @@ def create_app(
         # One refusal for both cases, so nobody can discover another's devices.
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
+        # A device that never takes its commands would collect them without end, so
+        # stop taking more once the limit is full. Acknowledged ones are no longer
+        # waiting, so they leave room. The command isn't stored, so that a device
+        # never gets one its customer was refused.
+        if count_pending_commands(device_id) >= MAX_PENDING_COMMANDS:
+            raise HTTPException(status_code=409, detail="Too many pending commands")
         command_id = str(uuid4())
         # The command is stored before it is answered, so that a device gets every
         # command a `201` promised. A removal that lands between the read and this
@@ -548,6 +568,35 @@ def create_app(
                     ":name": {"S": name.name},
                     ":customer_id": {"S": customer_id},
                 },
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            not_found(error)
+
+    @app.delete("/devices/{device_id}/name", status_code=204)
+    def take_the_name_away(
+        device_id: DeviceId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> None:
+        """Take the device's name away, leaving it as it was before it had one.
+
+        A device that has no name is left as it is, and still answers `204`, so
+        that a customer who asks twice can't tell the difference.
+        """
+        try:
+            dynamodb.update_item(
+                TableName=DEVICES_TABLE,
+                Key={"device_id": {"S": device_id}},
+                # Taking the name away rather than writing an empty one, so that the
+                # device's state shows no name at all, like a never-named one's.
+                UpdateExpression="REMOVE #name",
+                # "name" is a DynamoDB reserved word, so it goes into the expression
+                # by name.
+                ExpressionAttributeNames={"#name": "name"},
+                # Only the customer's own device, so that another customer's, a missing
+                # one and one already removed all get the same refusal, and nothing is
+                # written for any of them.
+                ConditionExpression="customer_id = :customer_id",
+                ExpressionAttributeValues={":customer_id": {"S": customer_id}},
             )
         except dynamodb.exceptions.ConditionalCheckFailedException as error:
             not_found(error)

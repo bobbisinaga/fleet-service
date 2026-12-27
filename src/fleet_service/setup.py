@@ -9,7 +9,10 @@ from fleet_service.secret_hash import secret_hash
 
 if TYPE_CHECKING:
     from types_boto3_dynamodb import DynamoDBClient
-    from types_boto3_dynamodb.type_defs import KeySchemaElementTypeDef
+    from types_boto3_dynamodb.type_defs import (
+        KeySchemaElementTypeDef,
+        TransactWriteItemTypeDef,
+    )
     from types_boto3_sqs import SQSClient
 
 CUSTOMERS_TABLE = "customers"
@@ -134,3 +137,74 @@ def revoke_api_key(dynamodb: "DynamoDBClient", api_key: str) -> None:
         )
     except dynamodb.exceptions.ConditionalCheckFailedException:
         pass  # Unknown, or already revoked: there is nothing to switch off.
+
+
+def replace_api_key(dynamodb: "DynamoDBClient", api_key: str) -> str:
+    """Issue a new API key to the customer whose key this is, and revoke the old one.
+
+    Like `revoke_api_key`, this is a task for an operator: it isn't reachable
+    through the API, because a customer must not be able to hand themselves a
+    new key. It is for a key that has leaked: with the answer in hand, the
+    customer is back on their devices, and the leaked key is refused like an
+    unknown one. The devices keep their own credentials, which this leaves
+    alone.
+
+    The customer's identity is read first, so that the new key is issued to the
+    customer the old one belonged to. A key that was never issued is refused
+    with `ValueError`, and nothing is written. The key itself is a secret, so
+    the reason never names it, and only its hash reaches the database.
+
+    A key that is already revoked can be replaced too: the customer's record
+    stays, and the revocation stays, so the old key stays out of use. What
+    happens to a key that is replaced several times is not defined.
+
+    Both writes are one transaction, so a failure stores no new key and leaves
+    the old one as it was, revoked or not. Doing the whole task again then works
+    out, because nothing has changed for the old key.
+    """
+    customer = dynamodb.get_item(
+        TableName=CUSTOMERS_TABLE,
+        Key={"api_key_hash": {"S": secret_hash(api_key)}},
+        # Consistent, so that a key can be replaced as soon as it is created,
+        # and a revocation is known to whoever is doing the replacing.
+        ConsistentRead=True,
+    ).get("Item", {})
+    customer_id = customer.get("customer_id", {}).get("S")
+    # Only a key that was issued can be replaced, so that an unknown one isn't
+    # turned into a record of a customer who never existed.
+    if customer_id is None:
+        raise ValueError("No customer has this API key")
+
+    new_api_key = secrets.token_urlsafe(32)
+    writes: list[TransactWriteItemTypeDef] = [
+        {
+            "Put": {
+                "TableName": CUSTOMERS_TABLE,
+                "Item": {
+                    "api_key_hash": {"S": secret_hash(new_api_key)},
+                    "customer_id": {"S": customer_id},
+                },
+                # The new key gets a record of its own, rather than one that
+                # overwrites another key's.
+                "ConditionExpression": "attribute_not_exists(api_key_hash)",
+            }
+        },
+        {
+            "Update": {
+                "TableName": CUSTOMERS_TABLE,
+                "Key": {"api_key_hash": {"S": secret_hash(api_key)}},
+                "UpdateExpression": "SET revoked = :revoked",
+                # The record is still there, so that a deletion that lands
+                # between the read and this write leaves it deleted, not a
+                # record with nothing but a revocation in it.
+                "ConditionExpression": "attribute_exists(api_key_hash)",
+                # Setting it again, rather than trusting the read, so that the
+                # revocation is in the same transaction as the new key.
+                "ExpressionAttributeValues": {":revoked": {"BOOL": True}},
+            }
+        },
+    ]
+    # `transact_write_items` makes both writes or neither, so an error here has
+    # stored nothing and left the old key as it was, revoked or not.
+    dynamodb.transact_write_items(TransactItems=writes)
+    return new_api_key
