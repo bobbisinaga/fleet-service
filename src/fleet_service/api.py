@@ -256,6 +256,18 @@ def create_app(
             ConsistentRead=True,
         ).get("Item", {})
 
+    def stored_command(
+        device_id: str, command_id: str
+    ) -> "dict[str, AttributeValueTypeDef]":
+        """Return the command's stored item, or an empty one if there is none."""
+        # A consistent read, so that an acknowledgement shows as soon as the device's
+        # `204` has promised it.
+        return dynamodb.get_item(
+            TableName=COMMANDS_TABLE,
+            Key={"device_id": {"S": device_id}, "command_id": {"S": command_id}},
+            ConsistentRead=True,
+        ).get("Item", {})
+
     def customers_devices(customer_id: str) -> list[str]:
         """Return the IDs of a customer's devices, sorted by ID.
 
@@ -445,13 +457,7 @@ def create_app(
         # One refusal for both cases, so nobody can discover another's devices.
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
-        command = dynamodb.get_item(
-            TableName=COMMANDS_TABLE,
-            Key={"device_id": {"S": device_id}, "command_id": {"S": command_id}},
-            # A consistent read, so that an acknowledgement shows as soon as the
-            # device's `204` has promised it.
-            ConsistentRead=True,
-        ).get("Item", {})
+        command = stored_command(device_id, command_id)
         # One refusal for both cases, so nobody can discover another's commands.
         if not command:
             raise HTTPException(status_code=404, detail="Command not found")
@@ -462,6 +468,51 @@ def create_app(
                 "status": command.get("status", {}).get("S", "pending"),
             }
         )
+
+    @app.delete("/devices/{device_id}/commands/{command_id}", status_code=204)
+    def delete_command(
+        device_id: DeviceId,
+        command_id: CommandId,
+        customer_id: Annotated[str, Depends(authenticated_customer)],
+    ) -> None:
+        """Take a command the device hasn't taken yet back.
+
+        The device then never gets it, and reading it is refused like that of a
+        command that was never sent. A command the device has already taken can't
+        be taken back: the customer is told so, and the command stays as it is.
+        """
+        device = stored_device(device_id)
+        # One refusal for both cases, so nobody can discover another's devices.
+        if device.get("customer_id", {}).get("S") != customer_id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        command = stored_command(device_id, command_id)
+        # One refusal for both cases, so nobody can discover another's commands.
+        if not command:
+            raise HTTPException(status_code=404, detail="Command not found")
+        if command.get("status", {}).get("S", "pending") == "acknowledged":
+            raise HTTPException(status_code=409, detail="Command already acknowledged")
+        try:
+            dynamodb.delete_item(
+                TableName=COMMANDS_TABLE,
+                Key={"device_id": {"S": device_id}, "command_id": {"S": command_id}},
+                # "status" is a DynamoDB reserved word, so it goes in by name. Only
+                # a command still waiting can go, so that one the device has taken
+                # since the read above is kept and refused instead.
+                ConditionExpression=(
+                    "attribute_exists(command_id) AND #status = :pending"
+                ),
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues={":pending": {"S": "pending"}},
+            )
+        except dynamodb.exceptions.ConditionalCheckFailedException as error:
+            # The device may have taken the command between the read and this
+            # deletion, so ask again what it is now: one it has taken is refused,
+            # and one that isn't there any more like one that never was.
+            if stored_command(device_id, command_id):
+                raise HTTPException(
+                    status_code=409, detail="Command already acknowledged"
+                ) from error
+            raise HTTPException(status_code=404, detail="Command not found") from error
 
     @app.get("/devices/{device_id}/commands")
     def read_pending_commands(
