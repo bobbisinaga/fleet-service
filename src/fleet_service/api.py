@@ -128,6 +128,11 @@ CommandId = Annotated[str, Path(max_length=64)]
 # doesn't have to take them all at once.
 MAX_PAGE = 100
 
+# How many commands may wait for one device at a time, so that a device which stays
+# offline doesn't collect them without end, and never gets more than this in one
+# answer. Acknowledged commands no longer count.
+MAX_PENDING_COMMANDS = 100
+
 # auto_error is off so that a missing secret and a wrong one get the same refusal.
 api_key_header = HTTPBearer(
     auto_error=False, scheme_name="API key", description="A customer's API key"
@@ -284,6 +289,15 @@ def create_app(
                 return commands
             query["ExclusiveStartKey"] = after
 
+    def count_pending_commands(device_id: str) -> int:
+        """Count the commands still waiting for a device.
+
+        Acknowledged ones are left out, so that a command the device has taken makes
+        room for another. Every page the table answers with is read, so that the count
+        isn't short of the pending commands an earlier page didn't hold.
+        """
+        return len(pending_commands(device_id))
+
     def authenticated_device(
         device_id: DeviceId,
         credential: Annotated[
@@ -357,6 +371,12 @@ def create_app(
         # One refusal for both cases, so nobody can discover another's devices.
         if device.get("customer_id", {}).get("S") != customer_id:
             raise HTTPException(status_code=404, detail="Device not found")
+        # A device that never takes its commands would collect them without end, so
+        # stop taking more once the limit is full. Acknowledged ones are no longer
+        # waiting, so they leave room. The command isn't stored, so that a device
+        # never gets one its customer was refused.
+        if count_pending_commands(device_id) >= MAX_PENDING_COMMANDS:
+            raise HTTPException(status_code=409, detail="Too many pending commands")
         command_id = str(uuid4())
         # The command is stored before it is answered, so that a device gets every
         # command a `201` promised. A removal that lands between the read and this
